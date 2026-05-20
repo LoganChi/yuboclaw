@@ -4,6 +4,8 @@ public delegate ValueTask<bool> ToolApprovalCallback(string toolName, string arg
 
 public interface IAgentRuntime
 {
+    CircuitState CircuitBreakerState { get; }
+
     Task<string> RunAsync(Session session, string userMessage, CancellationToken ct,
         ToolApprovalCallback? approvalCallback = null);
 
