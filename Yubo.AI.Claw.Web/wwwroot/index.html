@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Yubo.AI.Claw - Test Console</title>
+<style>
+:root {
+  --bg: #0d1117; --bg2: #161b22; --bg3: #21262d;
+  --border: #30363d; --text: #c9d1d9; --text2: #8b949e;
+  --accent: #58a6ff; --green: #3fb950; --red: #f85149; --orange: #d29922;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; font-size: 13px; }
+
+/* Header */
+.header { background: var(--bg2); padding: 10px 20px; display: flex; align-items: center; gap: 16px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+.header .title { color: var(--accent); font-size: 15px; font-weight: 600; white-space: nowrap; }
+.header .sep { color: var(--border); }
+.header .info { color: var(--text2); font-size: 11px; }
+.header .spacer { flex: 1; }
+.btn { background: var(--bg3); color: var(--text); border: 1px solid var(--border); padding: 5px 12px; border-radius: 6px; cursor: pointer; font-family: inherit; font-size: 12px; }
+.btn:hover { background: var(--border); }
+.btn-danger { border-color: var(--red); color: var(--red); }
+.btn-danger:hover { background: var(--red); color: #fff; }
+
+/* Chat */
+.chat { flex: 1; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }
+
+.msg { max-width: 85%; animation: fadeIn .15s ease; }
+.msg-user { align-self: flex-end; }
+.msg-assistant { align-self: flex-start; }
+.msg-tool { align-self: flex-start; max-width: 95%; }
+
+.msg-label { font-size: 11px; color: var(--text2); margin-bottom: 4px; display: flex; align-items: center; gap: 6px; }
+.msg-label .dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+.msg-label .dot-user { background: var(--accent); }
+.msg-label .dot-ai { background: var(--green); }
+.msg-label .dot-tool { background: var(--orange); }
+
+.bubble-user { background: #1f3a5f; padding: 8px 14px; border-radius: 12px 12px 4px 12px; white-space: pre-wrap; word-break: break-word; }
+.bubble-ai { background: var(--bg2); border: 1px solid var(--border); padding: 8px 14px; border-radius: 12px 12px 12px 4px; white-space: pre-wrap; word-break: break-word; line-height: 1.6; }
+.bubble-tool { background: var(--bg2); border: 1px dashed var(--border); padding: 6px 14px; border-radius: 6px; font-size: 12px; }
+
+.bubble-ai .cursor { display: inline-block; width: 2px; height: 14px; background: var(--accent); animation: blink .8s infinite; vertical-align: text-bottom; margin-left: 2px; }
+
+.tool-status { display: inline-flex; align-items: center; gap: 4px; }
+.tool-status .spinner { display: inline-block; width: 10px; height: 10px; border: 2px solid var(--border); border-top-color: var(--orange); border-radius: 50%; animation: spin .6s linear infinite; }
+
+/* Input */
+.input-bar { padding: 12px 20px; background: var(--bg2); border-top: 1px solid var(--border); display: flex; gap: 10px; align-items: flex-end; flex-shrink: 0; }
+.input-bar textarea { flex: 1; background: var(--bg); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 10px 12px; resize: none; font-family: inherit; font-size: 13px; outline: none; min-height: 40px; max-height: 120px; line-height: 1.4; }
+.input-bar textarea:focus { border-color: var(--accent); }
+.input-bar textarea:disabled { opacity: .5; }
+.send-btn { background: var(--accent); color: #000; border: none; padding: 10px 20px; border-radius: 8px; cursor: pointer; font-family: inherit; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.send-btn:hover { opacity: .85; }
+.send-btn:disabled { opacity: .4; cursor: not-allowed; }
+
+/* Error */
+.msg-error { align-self: center; color: var(--red); background: rgba(248,81,73,.1); padding: 8px 16px; border-radius: 8px; border: 1px solid rgba(248,81,73,.3); }
+
+/* Empty state */
+.empty { flex: 1; display: flex; align-items: center; justify-content: center; color: var(--text2); font-size: 14px; }
+.empty kbd { background: var(--bg3); border: 1px solid var(--border); padding: 2px 6px; border-radius: 4px; font-family: inherit; font-size: 12px; }
+
+@keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes blink { 50% { opacity: 0; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--bg3); border-radius: 3px; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <span class="title">Yubo.AI.Claw</span>
+  <span class="sep">|</span>
+  <span class="info" id="toolsInfo">tools: loading...</span>
+  <div class="spacer"></div>
+  <span class="info" id="stats">ready</span>
+  <span class="sep">|</span>
+  <button class="btn btn-danger" onclick="newSession()">New Session</button>
+</div>
+
+<div class="chat" id="chat">
+  <div class="empty" id="empty">
+    <span>Enter to send, Shift+Enter for newline</span>
+  </div>
+</div>
+
+<div class="input-bar">
+  <textarea id="input" rows="1" placeholder="Type a message..." autofocus></textarea>
+  <button class="send-btn" id="sendBtn" onclick="sendMessage()">Send</button>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let sessionId = null;
+let streaming = false;
+
+// ── Auto-resize textarea ──────────────────────────────
+const textarea = $('input');
+textarea.addEventListener('input', () => {
+  textarea.style.height = 'auto';
+  textarea.style.height = Math.min(textarea.scrollHeight, 120) + 'px';
+});
+textarea.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
+});
+
+// ── Load tools info ───────────────────────────────────
+fetch('/api/tools').then(r => r.json()).then(tools => {
+  $('toolsInfo').textContent = 'tools: ' + tools.map(t => t.name).join(', ');
+}).catch(() => { $('toolsInfo').textContent = 'tools: error'; });
+
+// ── Chat rendering ────────────────────────────────────
+let currentAiBubble = null;
+
+function addUserMsg(text) {
+  $('empty')?.remove();
+  const div = document.createElement('div');
+  div.className = 'msg msg-user';
+  div.innerHTML = `<div class="msg-label"><span class="dot dot-user"></span>you</div><div class="bubble-user">${esc(text)}</div>`;
+  $('chat').appendChild(div);
+  scrollBottom();
+}
+
+function startAiMsg() {
+  const div = document.createElement('div');
+  div.className = 'msg msg-assistant';
+  div.innerHTML = `<div class="msg-label"><span class="dot dot-ai"></span>assistant</div><div class="bubble-ai"><span class="cursor"></span></div>`;
+  $('chat').appendChild(div);
+  currentAiBubble = div.querySelector('.bubble-ai');
+  scrollBottom();
+}
+
+function appendAiText(text) {
+  if (!currentAiBubble) startAiMsg();
+  // Remove cursor, append text, re-add cursor
+  const cursor = currentAiBubble.querySelector('.cursor');
+  if (cursor) cursor.remove();
+  currentAiBubble.appendChild(document.createTextNode(text));
+  const c = document.createElement('span');
+  c.className = 'cursor';
+  currentAiBubble.appendChild(c);
+  scrollBottom();
+}
+
+function finalizeAiMsg() {
+  if (!currentAiBubble) return;
+  const cursor = currentAiBubble.querySelector('.cursor');
+  if (cursor) cursor.remove();
+  currentAiBubble = null;
+}
+
+function addToolMsg(name, status) {
+  const div = document.createElement('div');
+  div.className = 'msg msg-tool';
+  const statusHtml = status === 'running'
+    ? `<span class="spinner"></span> running`
+    : `<span style="color:var(--green)">done</span>`;
+  div.innerHTML = `<div class="msg-label"><span class="dot dot-tool"></span>tool: ${esc(name)}</div><div class="bubble-tool"><span class="tool-status">${statusHtml}</span></div>`;
+  div.dataset.toolName = name;
+  $('chat').appendChild(div);
+  scrollBottom();
+}
+
+function updateToolMsg(name, status) {
+  const msgs = $('chat').querySelectorAll('.msg-tool');
+  for (const m of msgs) {
+    if (m.dataset.toolName === name) {
+      const statusEl = m.querySelector('.tool-status');
+      if (statusEl) {
+        statusEl.innerHTML = status === 'running'
+          ? `<span class="spinner"></span> running`
+          : `<span style="color:var(--green)">done</span>`;
+      }
+      return;
+    }
+  }
+}
+
+function addErrorMsg(text) {
+  const div = document.createElement('div');
+  div.className = 'msg-error';
+  div.textContent = text;
+  $('chat').appendChild(div);
+  scrollBottom();
+}
+
+function scrollBottom() {
+  const chat = $('chat');
+  chat.scrollTop = chat.scrollHeight;
+}
+
+function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+
+// ── Stats polling ─────────────────────────────────────
+let statsInterval = null;
+function startStatsPolling() {
+  if (statsInterval) clearInterval(statsInterval);
+  statsInterval = setInterval(() => {
+    if (!sessionId) return;
+    fetch(`/api/sessions/${sessionId}/stats`).then(r => r.json()).then(s => {
+      $('stats').textContent = `in:${s.totalInputTokens} out:${s.totalOutputTokens} turns:${s.historyCount}`;
+    }).catch(() => {});
+  }, 3000);
+}
+
+// ── Send message ──────────────────────────────────────
+async function sendMessage() {
+  const text = textarea.value.trim();
+  if (!text || streaming) return;
+
+  textarea.value = '';
+  textarea.style.height = 'auto';
+  streaming = true;
+  $('sendBtn').disabled = true;
+  textarea.disabled = true;
+
+  addUserMsg(text);
+
+  if (!sessionId) {
+    sessionId = crypto.randomUUID().replace(/-/g, '');
+    startStatsPolling();
+  }
+
+  try {
+    const res = await fetch('/api/chat/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: text, sessionId })
+    });
+
+    if (!res.ok) {
+      const err = await res.text();
+      addErrorMsg(`HTTP ${res.status}: ${err}`);
+      return;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        try {
+          const evt = JSON.parse(line.slice(6));
+          handleEvent(evt);
+        } catch {}
+      }
+    }
+    // Process remaining buffer
+    if (buffer.startsWith('data: ')) {
+      try { handleEvent(JSON.parse(buffer.slice(6))); } catch {}
+    }
+  } catch (err) {
+    addErrorMsg(err.message);
+  } finally {
+    finalizeAiMsg();
+    streaming = false;
+    $('sendBtn').disabled = false;
+    textarea.disabled = false;
+    textarea.focus();
+  }
+}
+
+function handleEvent(evt) {
+  switch (evt.type) {
+    case 'text_delta':
+      appendAiText(evt.text || '');
+      break;
+    case 'tool_started':
+      finalizeAiMsg();
+      addToolMsg(evt.toolName, 'running');
+      break;
+    case 'tool_delta':
+      // Tool streaming output (not shown in detail for now)
+      break;
+    case 'tool_completed':
+      updateToolMsg(evt.toolName, 'done');
+      break;
+    case 'error':
+      finalizeAiMsg();
+      addErrorMsg(evt.text || 'Unknown error');
+      break;
+    case 'complete':
+      finalizeAiMsg();
+      break;
+  }
+}
+
+// ── New session ───────────────────────────────────────
+function newSession() {
+  if (streaming) return;
+  if (sessionId) fetch(`/api/sessions/${sessionId}`, { method: 'DELETE' }).catch(() => {});
+  sessionId = null;
+  $('chat').innerHTML = '<div class="empty" id="empty"><span>Enter to send, Shift+Enter for newline</span></div>';
+  $('stats').textContent = 'ready';
+  textarea.focus();
+}
+</script>
+</body>
+</html>
