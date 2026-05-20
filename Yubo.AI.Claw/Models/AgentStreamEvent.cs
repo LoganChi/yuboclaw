@@ -1,0 +1,16 @@
+namespace Yubo.AI.Claw;
+
+public readonly record struct AgentStreamEvent
+{
+    public string Type { get; init; }
+    public string? Text { get; init; }
+    public string? ToolName { get; init; }
+    public string? ResultStatus { get; init; }
+
+    public static AgentStreamEvent TextDelta(string text) => new() { Type = "text_delta", Text = text };
+    public static AgentStreamEvent ToolStarted(string name) => new() { Type = "tool_started", ToolName = name };
+    public static AgentStreamEvent ToolDelta(string name, string chunk) => new() { Type = "tool_delta", ToolName = name, Text = chunk };
+    public static AgentStreamEvent ToolCompleted(string name, string resultStatus) => new() { Type = "tool_completed", ToolName = name, ResultStatus = resultStatus };
+    public static AgentStreamEvent ErrorOccurred(string message) => new() { Type = "error", Text = message };
+    public static AgentStreamEvent Complete() => new() { Type = "complete" };
+}
