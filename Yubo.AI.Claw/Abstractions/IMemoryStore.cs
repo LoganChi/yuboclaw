@@ -2,10 +2,28 @@ namespace Yubo.AI.Claw;
 
 public interface IMemoryStore
 {
+    // Session 操作
     ValueTask<Session?> GetSessionAsync(string sessionId, CancellationToken ct);
     ValueTask SaveSessionAsync(Session session, CancellationToken ct);
+    ValueTask DeleteSessionAsync(string sessionId, CancellationToken ct);
+
+    // Note 操作
     ValueTask<string?> LoadNoteAsync(string key, CancellationToken ct);
     ValueTask SaveNoteAsync(string key, string content, CancellationToken ct);
     ValueTask DeleteNoteAsync(string key, CancellationToken ct);
     ValueTask<IReadOnlyList<string>> ListNotesWithPrefixAsync(string prefix, CancellationToken ct);
+
+    // 搜索与维护
+    ValueTask<IReadOnlyList<NoteSearchResult>> SearchNotesAsync(string query, string? prefix, int limit, CancellationToken ct);
+    ValueTask<int> SweepAsync(CancellationToken ct);
+}
+
+/// <summary>
+/// Note 搜索结果。
+/// </summary>
+public sealed class NoteSearchResult
+{
+    public required string Key { get; init; }
+    public required string Content { get; init; }
+    public double Score { get; init; }
 }

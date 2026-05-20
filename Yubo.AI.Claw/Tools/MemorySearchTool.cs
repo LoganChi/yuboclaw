@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace Yubo.AI.Claw;
 
 /// <summary>
-/// 搜索持久化记忆笔记。支持关键词匹配和前缀过滤。
+/// 搜索持久化记忆笔记。使用 IMemoryStore.SearchNotesAsync 进行关键词匹配。
 /// </summary>
 public sealed class MemorySearchTool : ITool
 {
@@ -25,44 +25,24 @@ public sealed class MemorySearchTool : ITool
         if (string.IsNullOrWhiteSpace(query))
             return "Error: query is required.";
 
-        var prefix = doc.RootElement.TryGetProperty("prefix", out var p) ? p.GetString() : "";
+        var prefix = doc.RootElement.TryGetProperty("prefix", out var p) ? p.GetString() : null;
         var limit = doc.RootElement.TryGetProperty("limit", out var l) ? l.GetInt32() : 10;
         limit = Math.Clamp(limit, 1, 50);
 
-        // 列出所有匹配前缀的笔记
-        var keys = string.IsNullOrEmpty(prefix)
-            ? await ListAllKeys(ct)
-            : await _store.ListNotesWithPrefixAsync(prefix, ct);
+        var results = await _store.SearchNotesAsync(query, prefix, limit, ct);
 
-        // 逐个加载并匹配关键词
-        var sb = new StringBuilder();
-        var matchCount = 0;
-
-        foreach (var key in keys)
-        {
-            if (matchCount >= limit) break;
-
-            var content = await _store.LoadNoteAsync(key, ct);
-            if (content is not null && content.Contains(query, StringComparison.OrdinalIgnoreCase))
-            {
-                matchCount++;
-                sb.AppendLine($"- {key}");
-                sb.AppendLine($"  {Truncate(content, 200)}");
-            }
-        }
-
-        if (matchCount == 0)
+        if (results.Count == 0)
             return "No matching memory notes found.";
 
-        sb.Insert(0, $"Matches: {matchCount}\n");
+        var sb = new StringBuilder();
+        sb.AppendLine($"Matches: {results.Count}");
+
+        foreach (var result in results)
+        {
+            sb.AppendLine($"- {result.Key} (score: {result.Score:F2})");
+            sb.AppendLine($"  {result.Content}");
+        }
+
         return sb.ToString().TrimEnd();
     }
-
-    private async Task<IReadOnlyList<string>> ListAllKeys(CancellationToken ct)
-    {
-        return await _store.ListNotesWithPrefixAsync("", ct);
-    }
-
-    private static string Truncate(string s, int max) =>
-        s.Length <= max ? s : s[..max] + "…";
 }

@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace Yubo.AI.Claw;
 
 /// <summary>
-/// 持久化记忆笔记工具。支持 read/write 两个 action。
+/// 持久化记忆笔记工具。支持 read/write/delete 三个 action。
 /// 跨会话保持 Agent 的"灵魂"——用户偏好、项目上下文等。
 /// </summary>
 public sealed class MemoryNoteTool : ITool, IToolActionDescriptorProvider
@@ -14,9 +14,9 @@ public sealed class MemoryNoteTool : ITool, IToolActionDescriptorProvider
 
     public string Name => "memory";
     public string Description =>
-        "Read or write persistent memory notes. Use to remember user preferences, project context, and important information across sessions.";
+        "Read, write, or delete persistent memory notes. Use to remember user preferences, project context, and important information across sessions.";
     public string ParameterSchema =>
-        """{"type":"object","properties":{"action":{"type":"string","enum":["read","write"]},"key":{"type":"string","description":"Note identifier"},"content":{"type":"string","description":"Content to write (only for write action)"}},"required":["action","key"]}""";
+        """{"type":"object","properties":{"action":{"type":"string","enum":["read","write","delete"]},"key":{"type":"string","description":"Note identifier"},"content":{"type":"string","description":"Content to write (only for write action)"}},"required":["action","key"]}""";
 
     public ToolActionDescriptor ResolveActionDescriptor(string argumentsJson)
     {
@@ -24,12 +24,17 @@ public sealed class MemoryNoteTool : ITool, IToolActionDescriptorProvider
         {
             using var doc = JsonDocument.Parse(argumentsJson);
             var action = doc.RootElement.TryGetProperty("action", out var a) ? a.GetString() : "";
-            var isWrite = string.Equals(action, "write", StringComparison.OrdinalIgnoreCase);
+            var isMutation = !string.Equals(action, "read", StringComparison.OrdinalIgnoreCase);
             return new ToolActionDescriptor
             {
-                IsMutation = isWrite,
+                IsMutation = isMutation,
                 RequiresApproval = false,
-                Summary = isWrite ? "Write a memory note" : "Read a memory note"
+                Summary = action.ToLowerInvariant() switch
+                {
+                    "write" => "Write a memory note",
+                    "delete" => "Delete a memory note",
+                    _ => "Read a memory note"
+                }
             };
         }
         catch
@@ -51,7 +56,8 @@ public sealed class MemoryNoteTool : ITool, IToolActionDescriptorProvider
         {
             "read" => await _store.LoadNoteAsync(key, ct) ?? $"No note found for key: {key}",
             "write" => await WriteNote(doc.RootElement, key, ct),
-            _ => $"Unknown action: {action}. Use 'read' or 'write'."
+            "delete" => await DeleteNote(key, ct),
+            _ => $"Unknown action: {action}. Use 'read', 'write', or 'delete'."
         };
     }
 
@@ -63,5 +69,15 @@ public sealed class MemoryNoteTool : ITool, IToolActionDescriptorProvider
         var content = contentEl.GetString()!;
         await _store.SaveNoteAsync(key, content, ct);
         return $"Saved note: {key}";
+    }
+
+    private async Task<string> DeleteNote(string key, CancellationToken ct)
+    {
+        var existing = await _store.LoadNoteAsync(key, ct);
+        if (existing is null)
+            return $"No note found for key: {key}";
+
+        await _store.DeleteNoteAsync(key, ct);
+        return $"Deleted note: {key}";
     }
 }
