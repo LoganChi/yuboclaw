@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace Yubo.AI.Claw;
@@ -14,7 +16,7 @@ namespace Yubo.AI.Claw;
 /// </summary>
 public static class SkillLoader
 {
-    /// <summary>从目录扫描所有 SKILL.md 文件并解析。</summary>
+    /// <summary>从目录扫描所有 SKILL.md 文件，解析并过滤不满足依赖的 skill。</summary>
     public static List<SkillDefinition> LoadFromDirectory(string directory)
     {
         var skills = new List<SkillDefinition>();
@@ -27,7 +29,8 @@ public static class SkillLoader
         if (File.Exists(rootFile))
         {
             var skill = ParseSkillFile(rootFile, directory);
-            if (skill is not null) skills.Add(skill);
+            if (skill is not null && CheckRequirements(skill))
+                skills.Add(skill);
         }
 
         // 子目录中的 SKILL.md
@@ -37,7 +40,8 @@ public static class SkillLoader
             if (File.Exists(skillFile))
             {
                 var skill = ParseSkillFile(skillFile, subDir);
-                if (skill is not null) skills.Add(skill);
+                if (skill is not null && CheckRequirements(skill))
+                    skills.Add(skill);
             }
         }
 
@@ -136,6 +140,12 @@ public static class SkillLoader
                     meta = meta with { RequireEnv = ReadStringArray(env) };
             }
 
+            // 扁平格式兼容：requireBins / requireEnv 直接在 openclaw 下
+            if (oc.TryGetProperty("requireBins", out var flatBins))
+                meta = meta with { RequireBins = ReadStringArray(flatBins) };
+            if (oc.TryGetProperty("requireEnv", out var flatEnv))
+                meta = meta with { RequireEnv = ReadStringArray(flatEnv) };
+
             return meta;
         }
         catch
@@ -151,5 +161,78 @@ public static class SkillLoader
         for (var i = 0; i < result.Length; i++)
             result[i] = element[i].GetString() ?? "";
         return result;
+    }
+
+    // ── 依赖检查 ────────────────────────────────────────────
+
+    /// <summary>
+    /// 检查 skill 的依赖是否满足。always=true 时跳过所有检查。
+    /// </summary>
+    internal static bool CheckRequirements(SkillDefinition skill)
+    {
+        var meta = skill.Metadata;
+
+        if (meta.Always)
+            return true;
+
+        // OS 门控
+        if (meta.Os.Length > 0)
+        {
+            var currentOs = GetCurrentOs();
+            if (!meta.Os.Contains(currentOs, StringComparer.OrdinalIgnoreCase))
+                return false;
+        }
+
+        // 必需的环境变量
+        foreach (var envVar in meta.RequireEnv)
+        {
+            if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(envVar)))
+                return false;
+        }
+
+        // 必需的二进制文件
+        foreach (var bin in meta.RequireBins)
+        {
+            if (!IsBinaryOnPath(bin))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static string GetCurrentOs()
+    {
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX)) return "darwin";
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) return "linux";
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return "win32";
+        return "unknown";
+    }
+
+    private static readonly ConcurrentDictionary<string, bool> _binaryCache = new(StringComparer.Ordinal);
+
+    private static bool IsBinaryOnPath(string binaryName)
+    {
+        return _binaryCache.GetOrAdd(binaryName, static name =>
+        {
+            var pathVar = Environment.GetEnvironmentVariable("PATH") ?? "";
+            var separator = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? ';' : ':';
+
+            foreach (var dir in pathVar.Split(separator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                try
+                {
+                    var fullPath = Path.Combine(dir, name);
+                    if (File.Exists(fullPath))
+                        return true;
+                    if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+                    {
+                        if (File.Exists(fullPath + ".exe") || File.Exists(fullPath + ".cmd"))
+                            return true;
+                    }
+                }
+                catch { /* skip inaccessible */ }
+            }
+            return false;
+        });
     }
 }

@@ -7,14 +7,15 @@ namespace Yubo.AI.Claw;
 
 public sealed class AgentRuntime : IAgentRuntime
 {
-    private const int MaxIterations = 10;
+    private const int DefaultMaxIterations = 10;
 
     private readonly IChatClient _chatClient;
     private readonly Dictionary<string, ITool> _tools;
     private readonly IReadOnlyList<IToolHook> _hooks;
     private readonly IToolGovernanceService? _governanceService;
     private readonly ChatOptions? _chatOptions;
-    private readonly string? _systemPrompt;
+    private string? _systemPrompt;
+    private readonly int _maxIterations;
     private readonly int? _maxHistoryTurns;
     private readonly int? _maxTotalTokens;
     private readonly CircuitBreaker? _circuitBreaker;
@@ -42,13 +43,15 @@ public sealed class AgentRuntime : IAgentRuntime
         IToolGovernanceService? governanceService = null,
         int? maxHistoryTurns = null,
         int? maxTotalTokens = null,
-        CircuitBreaker? circuitBreaker = null)
+        CircuitBreaker? circuitBreaker = null,
+        int? maxIterations = null)
     {
         _chatClient = chatClient;
         _tools = tools.ToDictionary(t => t.Name);
         _hooks = hooks;
         _governanceService = governanceService;
         _systemPrompt = string.IsNullOrWhiteSpace(systemPrompt) ? null : systemPrompt;
+        _maxIterations = maxIterations ?? DefaultMaxIterations;
         _maxHistoryTurns = maxHistoryTurns;
         _maxTotalTokens = maxTotalTokens;
         _circuitBreaker = circuitBreaker;
@@ -66,6 +69,10 @@ public sealed class AgentRuntime : IAgentRuntime
 
     public CircuitState CircuitBreakerState => _circuitBreaker?.State ?? CircuitState.Closed;
 
+    /// <summary>热重载时更新 system prompt（线程安全）。</summary>
+    public void UpdateSystemPrompt(string? newPrompt)
+        => _systemPrompt = string.IsNullOrWhiteSpace(newPrompt) ? null : newPrompt;
+
     public async Task<string> RunAsync(
         Session session,
         string userMessage,
@@ -77,7 +84,7 @@ public sealed class AgentRuntime : IAgentRuntime
 
         var messages = BuildMessages(session, _systemPrompt);
 
-        for (var i = 0; i < MaxIterations; i++)
+        for (var i = 0; i < _maxIterations; i++)
         {
             var response = await GetChatResponseAsync(messages, ct);
             var assistantMessage = response.Messages.FirstOrDefault();
@@ -120,7 +127,7 @@ public sealed class AgentRuntime : IAgentRuntime
 
         var messages = BuildMessages(session, _systemPrompt);
 
-        for (var i = 0; i < MaxIterations; i++)
+        for (var i = 0; i < _maxIterations; i++)
         {
             var textBuffer = new StringBuilder();
             var updates = new List<ChatResponseUpdate>();
