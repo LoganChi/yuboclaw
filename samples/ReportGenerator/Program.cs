@@ -29,9 +29,33 @@ Console.WriteLine("=== 调研报表生成器 ===");
 Console.WriteLine();
 
 // ── 创建 ChatClient ──────────────────────────────────
-var openAiOptions = new OpenAIClientOptions { Endpoint = new Uri(llmEndpoint) };
+var openAiOptions = new OpenAIClientOptions
+{
+    Endpoint = new Uri(llmEndpoint),
+    NetworkTimeout = TimeSpan.FromMinutes(5)
+};
 var openAiClient = new OpenAIClient(new ApiKeyCredential(llmApiKey), openAiOptions);
 var chatClient = openAiClient.GetChatClient(llmModel).AsIChatClient();
+
+// ── 用户输入任务 ──────────────────────────────────────
+Console.WriteLine("请描述你想生成的调研报表任务：");
+Console.WriteLine("（例如：生成今日足球热点简报、分析AI行业最新动态、汇总本周科技新闻...）");
+Console.WriteLine();
+Console.Write("> ");
+var task = Console.ReadLine()?.Trim();
+
+if (string.IsNullOrWhiteSpace(task))
+{
+    Console.WriteLine("任务描述不能为空，退出。");
+    return;
+}
+
+// ── 按任务 ID 创建子目录 ──────────────────────────────
+var now = DateTime.Now;
+var timestamp = now.ToString("yyyyMMdd-HHmm");
+var sessionId = $"report-{timestamp}";
+var taskOutputDir = Path.Combine(outputDir, sessionId);
+Directory.CreateDirectory(taskOutputDir);
 
 // ── 配置工具集 ────────────────────────────────────────
 var toolingConfig = new ToolingConfig
@@ -58,48 +82,49 @@ var tools = new List<ITool>
         ApiKey = senseNovaKey,
         Model = "sensenova-u1-fast",
         Size = "1024x1024",
-        OutputDirectory = Path.Combine(outputDir, "images")
+        OutputDirectory = Path.Combine(taskOutputDir, "images")
     }),
 
     new FileWriteTool(toolingConfig),
 };
 
-// ── 用户输入任务 ──────────────────────────────────────
-Console.WriteLine("请描述你想生成的调研报表任务：");
-Console.WriteLine("（例如：生成今日足球热点简报、分析AI行业最新动态、汇总本周科技新闻...）");
-Console.WriteLine();
-Console.Write("> ");
-var task = Console.ReadLine()?.Trim();
-
-if (string.IsNullOrWhiteSpace(task))
-{
-    Console.WriteLine("任务描述不能为空，退出。");
-    return;
-}
-
 // ── 构建 System Prompt ────────────────────────────────
-var today = DateTime.Now.ToString("yyyy年MM月dd日 dddd");
-var outputDirSlash = outputDir.Replace("\\", "/");
-var systemPrompt = $"你是调研报表分析师。今天是{today}。产出保存到 {outputDirSlash}/ 目录，文件名含日期。";
+var today = now.ToString("yyyy年MM月dd日 dddd HH:mm");
+var taskOutputDirSlash = taskOutputDir.Replace("\\", "/");
+var systemPrompt = $"你是调研报表分析师。现在是{today}。产出保存到 {taskOutputDirSlash}/ 目录，文件名必须包含时间戳 {timestamp}。";
+
+// ── 进度 Hook ────────────────────────────────────────────
+IToolHook progressHook = new ProgressHook();
 
 // ── 创建 AgentRuntime ─────────────────────────────────
 var runtime = new AgentRuntime(
     chatClient,
     tools,
     systemPrompt,
-    hooks: [],
-    maxHistoryTurns: 30);
+    hooks: [progressHook],
+    maxHistoryTurns: 30,
+    maxIterations: 20);
 
 // ── 执行任务 ─────────────────────────────────────────
-var sessionId = $"report-{DateTime.Now:yyyyMMdd-HHmmss}";
 var session = new Session(sessionId, "user-task");
 
 Console.WriteLine();
+Console.WriteLine($"任务目录: {Path.GetFullPath(taskOutputDir)}");
 Console.WriteLine("正在执行任务...");
 Console.WriteLine();
 
-var result = await runtime.RunAsync(session, task, CancellationToken.None,
-    approvalCallback: (_, _, _) => new ValueTask<bool>(true));
+string result;
+try
+{
+    result = await runtime.RunAsync(session, task, CancellationToken.None,
+        approvalCallback: (_, _, _) => new ValueTask<bool>(true));
+}
+catch (Exception ex)
+{
+    Console.WriteLine();
+    Console.WriteLine($"[ERROR] 执行异常: {ex.InnerException?.Message ?? ex.Message}");
+    result = $"[执行失败: {ex.InnerException?.Message ?? ex.Message}]";
+}
 
 Console.WriteLine();
 Console.WriteLine("=== Agent 最终输出 ===");
@@ -109,9 +134,9 @@ Console.WriteLine($"Token 使用: Input={session.TotalInputTokens}, Output={sess
 Console.WriteLine();
 
 // 检查输出文件
-if (Directory.Exists(outputDir))
+if (Directory.Exists(taskOutputDir))
 {
-    var mdFiles = Directory.GetFiles(outputDir, "*.md");
+    var mdFiles = Directory.GetFiles(taskOutputDir, "*.md");
     if (mdFiles.Length > 0)
     {
         Console.WriteLine($"[OK] 输出文件: {mdFiles.Length} 个");
@@ -124,7 +149,7 @@ if (Directory.Exists(outputDir))
 }
 
 // 检查图片
-var imgDir = Path.Combine(outputDir, "images");
+var imgDir = Path.Combine(taskOutputDir, "images");
 if (Directory.Exists(imgDir))
 {
     var images = Directory.GetFiles(imgDir, "img-*.png");
@@ -133,5 +158,30 @@ if (Directory.Exists(imgDir))
         Console.WriteLine($"[OK] 生成图片: {images.Length} 张");
         foreach (var img in images)
             Console.WriteLine($"     - {Path.GetFullPath(img)}");
+    }
+}
+
+// ── 进度 Hook 实现 ─────────────────────────────────────
+file sealed class ProgressHook : IToolHook
+{
+    private int _step;
+
+    public string Name => "progress";
+
+    public ValueTask<bool> BeforeExecuteAsync(string toolName, string arguments, CancellationToken ct)
+    {
+        _step++;
+        var shortArgs = arguments.Length > 120 ? arguments[..120] + "..." : arguments;
+        Console.WriteLine($"[步骤 {_step}] 调用: {toolName}  {shortArgs}");
+        return new(true);
+    }
+
+    public ValueTask AfterExecuteAsync(string toolName, string arguments, string result, TimeSpan duration, bool failed, CancellationToken ct)
+    {
+        var status = failed ? "失败" : "完成";
+        var preview = result.Length > 100 ? result[..100] + "..." : result;
+        Console.WriteLine($"         {status} ({duration.TotalMilliseconds:F0}ms) → {preview}");
+        Console.WriteLine();
+        return ValueTask.CompletedTask;
     }
 }

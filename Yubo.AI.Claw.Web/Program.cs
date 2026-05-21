@@ -61,23 +61,46 @@ if (!string.IsNullOrEmpty(searchApiKey))
     }));
 }
 
-// ── AgentRuntime ────────────────────────────────────────
+// ── Skills ─────────────────────────────────────────────
+var skillsDir = config["Skills:Directory"] ?? "../Yubo.AI.Claw/Skills";
+var skills = SkillLoader.LoadFromDirectory(skillsDir);
 var systemPrompt = config["SystemPrompt"] ?? "你是一个有用的AI助手。";
-var runtime = new AgentRuntime(chatClient, tools, systemPrompt, [], maxHistoryTurns: 30);
+var enrichedPrompt = SkillPromptBuilder.BuildPrompt(systemPrompt, skills);
+
+// ── AgentRuntime ────────────────────────────────────────
+var runtime = new AgentRuntime(chatClient, tools, enrichedPrompt, [], maxHistoryTurns: 30);
 
 // ── Session 存储 ────────────────────────────────────────
 var sessions = new ConcurrentDictionary<string, Session>();
 
+// ── JSON 序列化选项（大小写不敏感） ─────────────────────
+var JsonOptions = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+
 var app = builder.Build();
 
 app.UseStaticFiles();
+
+// ── Skill 热重载 ────────────────────────────────────────
+var enableSkillWatch = bool.TryParse(config["Skills:Watch"], out var sw) && sw;
+if (enableSkillWatch)
+{
+    var skillWatcher = new SkillWatcher(skillsDir, () =>
+    {
+        var reloaded = SkillLoader.LoadFromDirectory(skillsDir);
+        var newPrompt = SkillPromptBuilder.BuildPrompt(systemPrompt, reloaded);
+        runtime.UpdateSystemPrompt(newPrompt);
+        return reloaded;
+    });
+    skillWatcher.Start();
+    app.Lifetime.ApplicationStopping.Register(() => skillWatcher.Dispose());
+}
 
 // ── SSE 聊天端点 ────────────────────────────────────────
 app.MapPost("/api/chat/stream", async (HttpContext ctx) =>
 {
     using var reader = new StreamReader(ctx.Request.Body);
     var body = await reader.ReadToEndAsync(ctx.RequestAborted);
-    var req = JsonSerializer.Deserialize<ChatRequest>(body);
+    var req = JsonSerializer.Deserialize<ChatRequest>(body, JsonOptions);
 
     if (req is null || string.IsNullOrWhiteSpace(req.Message))
     {
