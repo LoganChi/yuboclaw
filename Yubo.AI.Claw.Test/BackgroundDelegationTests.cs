@@ -265,7 +265,7 @@ public class BackgroundDelegationTests
     }
 
     /// <summary>
-    /// 简单的测试用 IChatClient，返回预设的响应。
+    /// 真实的测试用 IChatClient，两个响应方法都返回预设文本。
     /// </summary>
     private sealed class TestChatClient(string response) : IChatClient
     {
@@ -279,12 +279,13 @@ public class BackgroundDelegationTests
             return Task.FromResult(new ChatResponse([new ChatMessage(ChatRole.Assistant, response)]));
         }
 
-        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
             IEnumerable<ChatMessage> chatMessages,
             ChatOptions? options = null,
-            CancellationToken ct = default)
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
         {
-            throw new NotImplementedException();
+            await Task.Yield();
+            yield return new ChatResponseUpdate(ChatRole.Assistant, response);
         }
 
         public object? GetService(Type serviceType, object? serviceKey = null) => null;

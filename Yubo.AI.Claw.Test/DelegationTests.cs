@@ -1,3 +1,5 @@
+using Microsoft.Extensions.AI;
+
 namespace Yubo.AI.Claw.Tests;
 
 public class DelegationTests
@@ -85,8 +87,9 @@ public class DelegationTests
     }
 
     [Fact]
-    public void DelegateTool_MaxDepthReached_ReturnsError()
+    public void DelegateTool_ForegroundMode_ExecutesSubAgent()
     {
+        var chatClient = new TestChatClient("sub-agent response");
         var profile = new AgentProfile
         {
             Name = "worker",
@@ -94,11 +97,10 @@ public class DelegationTests
         };
 
         var tool = new DelegateTool(
-            chatClient: null!,
+            chatClient,
             profiles: [profile],
-            config: new DelegationConfig { MaxDepth = 2 });
+            config: new DelegationConfig());
 
-        // 深度限制现在由 Runtime 层管理，这里验证参数校验依然工作
         var args = """{"agent":"worker","task":"do something"}""";
         var context = new ToolExecutionContext
         {
@@ -106,12 +108,10 @@ public class DelegationTests
             ToolName = "delegate_agent",
             ArgumentsJson = args
         };
-        // 前台模式会尝试创建子 Runtime 并调用 chatClient（null → 抛异常）
-        // 但参数解析和验证逻辑在此之前完成
+
         var result = tool.ExecuteAsync(args, context, CancellationToken.None).Result;
 
-        // chatClient 为 null 会抛异常，被 catch 后返回 error 消息
-        Assert.Contains("Error", result);
+        Assert.Contains("sub-agent response", result);
     }
 
     [Fact]
@@ -159,5 +159,34 @@ public class DelegationTests
         {
             return new($"Stub {name} executed");
         }
+    }
+
+    /// <summary>
+    /// 真实的测试用 IChatClient，两个响应方法都返回预设文本。
+    /// </summary>
+    private sealed class TestChatClient(string response) : IChatClient
+    {
+        public ChatClientMetadata Metadata => new("test", null, "test-model");
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> chatMessages,
+            ChatOptions? options = null,
+            CancellationToken ct = default)
+        {
+            return Task.FromResult(new ChatResponse([new ChatMessage(ChatRole.Assistant, response)]));
+        }
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> chatMessages,
+            ChatOptions? options = null,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+        {
+            await Task.Yield();
+            yield return new ChatResponseUpdate(ChatRole.Assistant, response);
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+        public void Dispose() { }
     }
 }
