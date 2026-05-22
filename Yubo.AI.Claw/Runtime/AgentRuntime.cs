@@ -8,6 +8,7 @@ namespace Yubo.AI.Claw;
 public sealed class AgentRuntime : IAgentRuntime
 {
     private const int DefaultMaxIterations = 10;
+    private const int MaxLlmRetries = 5;
 
     private readonly IChatClient _chatClient;
     private readonly Dictionary<string, ITool> _tools;
@@ -249,44 +250,83 @@ public sealed class AgentRuntime : IAgentRuntime
 
     private async Task<ChatResponse> GetChatResponseAsync(IReadOnlyList<ChatMessage> messages, CancellationToken ct)
     {
-        if (_circuitBreaker == null)
+        for (var attempt = 0; ; attempt++)
         {
-            return await _chatClient.GetResponseAsync(messages, _chatOptions, ct);
-        }
+            try
+            {
+                if (_circuitBreaker == null)
+                    return await _chatClient.GetResponseAsync(messages, _chatOptions, ct);
 
-        return await _circuitBreaker.ExecuteAsync(
-            innerCt => _chatClient.GetResponseAsync(messages, _chatOptions, innerCt),
-            ct);
+                return await _circuitBreaker.ExecuteAsync(
+                    innerCt => _chatClient.GetResponseAsync(messages, _chatOptions, innerCt),
+                    ct);
+            }
+            catch (Exception ex) when (IsTransientLlmError(ex) && attempt < MaxLlmRetries)
+            {
+                var delay = TimeSpan.FromSeconds(Math.Pow(2, attempt))
+                          + TimeSpan.FromMilliseconds(Random.Shared.Next(0, 1000));
+                var msg = ex.Message.Length > 80 ? ex.Message[..80] + "..." : ex.Message;
+                Console.WriteLine(
+                    $"[AgentRuntime] LLM 请求失败 ({attempt + 1}/{MaxLlmRetries}), " +
+                    $"{(int)delay.TotalSeconds}s 后重试: {msg}");
+                await Task.Delay(delay, ct);
+            }
+        }
     }
 
     private async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
         IReadOnlyList<ChatMessage> messages,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
     {
+        List<ChatResponseUpdate> updates;
+
         if (_circuitBreaker == null)
         {
-            await foreach (var update in _chatClient.GetStreamingResponseAsync(messages, _chatOptions, ct))
-            {
-                yield return update;
-            }
-
-            yield break;
+            updates = await GetStreamedUpdatesWithRetryAsync(messages, ct);
         }
-
-        var updates = await _circuitBreaker.ExecuteAsync(async innerCt =>
+        else
         {
-            var buffered = new List<ChatResponseUpdate>();
-            await foreach (var update in _chatClient.GetStreamingResponseAsync(messages, _chatOptions, innerCt))
+            updates = await _circuitBreaker.ExecuteAsync(async innerCt =>
             {
-                buffered.Add(update);
-            }
+                var buffered = new List<ChatResponseUpdate>();
+                await foreach (var update in _chatClient.GetStreamingResponseAsync(messages, _chatOptions, innerCt))
+                {
+                    buffered.Add(update);
+                }
 
-            return buffered;
-        }, ct);
+                return buffered;
+            }, ct);
+        }
 
         foreach (var update in updates)
         {
             yield return update;
+        }
+    }
+
+    /// <summary>流式获取 LLM 响应（带 429 重试）。缓冲后一次性返回，避免 yield return 与 try-catch 冲突。</summary>
+    private async Task<List<ChatResponseUpdate>> GetStreamedUpdatesWithRetryAsync(
+        IReadOnlyList<ChatMessage> messages, CancellationToken ct)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                var buffered = new List<ChatResponseUpdate>();
+                await foreach (var update in _chatClient.GetStreamingResponseAsync(messages, _chatOptions, ct))
+                    buffered.Add(update);
+                return buffered;
+            }
+            catch (Exception ex) when (IsTransientLlmError(ex) && attempt < MaxLlmRetries)
+            {
+                var delay = TimeSpan.FromSeconds(Math.Pow(2, attempt))
+                          + TimeSpan.FromMilliseconds(Random.Shared.Next(0, 1000));
+                var msg = ex.Message.Length > 80 ? ex.Message[..80] + "..." : ex.Message;
+                Console.WriteLine(
+                    $"[AgentRuntime] LLM 流式请求失败 ({attempt + 1}/{MaxLlmRetries}), " +
+                    $"{(int)delay.TotalSeconds}s 后重试: {msg}");
+                await Task.Delay(delay, ct);
+            }
         }
     }
 
@@ -530,6 +570,29 @@ public sealed class AgentRuntime : IAgentRuntime
         }
 
         return messages;
+    }
+
+    /// <summary>判断是否为可重试的瞬态 LLM 错误（429 限流、5xx 服务端错误、超时）。</summary>
+    private static bool IsTransientLlmError(Exception ex)
+    {
+        // ClientResultException (System.ClientModel) — 通过反射检查，避免硬依赖
+        var type = ex.GetType();
+        if (type.Name == "ClientResultException" && type.Namespace == "System.ClientModel")
+        {
+            var statusProp = type.GetProperty("Status");
+            if (statusProp != null)
+            {
+                var status = (int)statusProp.GetValue(ex)!;
+                return status is 429 or 500 or 502 or 503;
+            }
+        }
+
+        // Fallback: 检查消息内容
+        var msg = ex.Message;
+        return msg.Contains("429")
+            || msg.Contains("rate limit", StringComparison.OrdinalIgnoreCase)
+            || msg.Contains("速率限制")
+            || msg.Contains("timed out", StringComparison.OrdinalIgnoreCase);
     }
 
     private sealed class ToolWrapper : AIFunction

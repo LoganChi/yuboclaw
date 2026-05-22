@@ -183,8 +183,9 @@ if (feishuChannel is not null)
                 var sessionId = $"feishu:{chatId}";
                 var session = sessions.GetOrAdd(sessionId, id => new Session("feishu", id));
                 Console.WriteLine($"[FeishuWebhook] 开始处理: ChatId={chatId}, Text={text}");
-                var reply = await runtime.RunAsync(session, text, CancellationToken.None,
-                    approvalCallback: (_, _, _) => new ValueTask<bool>(true));
+
+                var reply = await RunWithAutoContinueAsync(session, text);
+
                 Console.WriteLine($"[FeishuWebhook] AI 回复: ChatId={chatId}, Reply={Truncate(reply, 200)}");
                 await feishuChannel.SendAsync(chatId, reply, CancellationToken.None);
                 Console.WriteLine($"[FeishuWebhook] 发送成功: ChatId={chatId}");
@@ -388,6 +389,30 @@ app.MapFallbackToFile("index.html");
 app.Run($"http://0.0.0.0:{config["Port"] ?? "5000"}");
 
 static string Truncate(string s, int max) => s.Length <= max ? s : s[..max] + "...";
+
+/// <summary>执行 RunAsync，失败时自动续期（Session 历史保留，AI 可看到上下文继续）。</summary>
+async Task<string> RunWithAutoContinueAsync(Session session, string userText)
+{
+    const int maxAttempts = 3;
+    for (var attempt = 0; ; attempt++)
+    {
+        try
+        {
+            var msg = attempt == 0
+                ? userText
+                : "之前的操作因网络问题中断了，请继续完成未完成的工作。不要重复已完成的部分，从中断处继续。";
+            return await runtime.RunAsync(session, msg, CancellationToken.None,
+                approvalCallback: (_, _, _) => new ValueTask<bool>(true));
+        }
+        catch (Exception ex) when (attempt < maxAttempts)
+        {
+            var delay = TimeSpan.FromSeconds(Math.Pow(2, attempt + 1));
+            Console.WriteLine(
+                $"[FeishuWebhook] 第 {attempt + 1} 次处理失败，{(int)delay.TotalSeconds}s 后自动续期: {ex.Message}");
+            await Task.Delay(delay);
+        }
+    }
+}
 
 /// <summary>每轮工具调用打印进度到控制台</summary>
 file sealed class ConsoleProgressHook : IToolHook

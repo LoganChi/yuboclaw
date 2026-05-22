@@ -24,8 +24,9 @@ public sealed class ImageGenTool : ITool, IDisposable
         {
           "type": "object",
           "properties": {
-            "prompt": { "type": "string", "description": "Text description of the image to generate" },
-            "size": { "type": "string", "description": "Image size: 1024x1024, 2048x2048", "default": "2048x2048" }
+            "prompt": { "type": "string", "description": "Detailed visual description of the image to generate. Describe colors, shapes, composition, layout. Avoid requesting text/numbers/labels in the image." },
+            "size": { "type": "string", "description": "Image size: 1024x1024, 1920x1080, 2048x2048", "default": "1920x1080" },
+            "negative_prompt": { "type": "string", "description": "What to avoid in the generated image, e.g. 'text, words, blurry, watermark'" }
           },
           "required": ["prompt"]
         }
@@ -40,13 +41,14 @@ public sealed class ImageGenTool : ITool, IDisposable
         using var args = JsonDocument.Parse(argumentsJson);
         var prompt = args.RootElement.GetProperty("prompt").GetString()!;
         var size = args.RootElement.TryGetProperty("size", out var s) ? s.GetString() ?? _config.Size : _config.Size;
+        var negativePrompt = args.RootElement.TryGetProperty("negative_prompt", out var np) ? np.GetString() : null;
 
         var endpoint = "https://token.sensenova.cn/v1/images/generations";
 
         using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
         request.Headers.Add("Authorization", $"Bearer {apiKey}");
 
-        var bodyJson = BuildRequestBody(prompt, size);
+        var bodyJson = BuildRequestBody(prompt, size, negativePrompt);
         request.Content = new StringContent(bodyJson, Encoding.UTF8, "application/json");
 
         try
@@ -93,7 +95,7 @@ public sealed class ImageGenTool : ITool, IDisposable
         }
     }
 
-    private string BuildRequestBody(string prompt, string size)
+    private string BuildRequestBody(string prompt, string size, string? negativePrompt)
     {
         var sb = new StringBuilder();
         sb.Append("{\"model\":");
@@ -102,6 +104,11 @@ public sealed class ImageGenTool : ITool, IDisposable
         sb.Append(JsonSerializer.Serialize(prompt));
         sb.Append(",\"image_size\":");
         sb.Append(JsonSerializer.Serialize(size));
+        if (!string.IsNullOrWhiteSpace(negativePrompt))
+        {
+            sb.Append(",\"negative_prompt\":");
+            sb.Append(JsonSerializer.Serialize(negativePrompt));
+        }
         sb.Append(",\"n\":1}");
         return sb.ToString();
     }
