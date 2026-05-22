@@ -11,11 +11,13 @@ public sealed class ProcessTool : IToolWithContext
 {
     private readonly ProcessManager _manager;
     private readonly ToolingConfig _config;
+    private readonly TaskRegistry? _registry;
 
-    public ProcessTool(ProcessManager manager, ToolingConfig config)
+    public ProcessTool(ProcessManager manager, ToolingConfig config, TaskRegistry? registry = null)
     {
         _manager = manager;
         _config = config;
+        _registry = registry;
     }
 
     public string Name => "process";
@@ -45,7 +47,7 @@ public sealed class ProcessTool : IToolWithContext
 
         using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(argumentsJson) ? "{}" : argumentsJson);
         var root = doc.RootElement;
-        var action = GetString(root, "action") ?? "start";
+        var action = root.GetString("action") ?? "start";
 
         return action switch
         {
@@ -61,14 +63,28 @@ public sealed class ProcessTool : IToolWithContext
 
     private string Start(JsonElement root, ToolExecutionContext context, CancellationToken ct)
     {
-        var command = GetString(root, "command");
+        var command = root.GetString("command");
         if (string.IsNullOrWhiteSpace(command))
             return "Error: command is required for process start.";
 
-        var timeout = GetInt(root, "timeout_seconds") ?? 180;
-        var cwd = GetString(root, "working_directory");
+        var timeout = root.GetInt("timeout_seconds") ?? 180;
+        var cwd = root.GetString("working_directory");
 
         var handle = _manager.Start(command, context.Session.Id, cwd, timeout);
+
+        // 注册到 TaskRegistry，killCallback 委派到 ProcessManager
+        _registry?.Register(new AgentTaskState
+        {
+            Id = handle.ProcessId,
+            Type = TaskType.Process,
+            Status = TaskStatus.Running,
+            OwnerId = context.Session.Id,
+            Label = command,
+            Description = $"Working directory: {cwd ?? "default"}"
+        }, killCallback: async (taskId, killCt) =>
+        {
+            return await _manager.KillAsync(taskId, context.Session.Id, killCt);
+        });
 
         return $"Started process {handle.ProcessId}\ncommand: {handle.CommandPreview}";
     }
@@ -87,7 +103,7 @@ public sealed class ProcessTool : IToolWithContext
 
     private string Poll(JsonElement root, ToolExecutionContext context)
     {
-        var processId = GetString(root, "process_id");
+        var processId = root.GetString("process_id");
         if (string.IsNullOrWhiteSpace(processId))
             return "Error: process_id is required.";
 
@@ -100,11 +116,11 @@ public sealed class ProcessTool : IToolWithContext
 
     private string Log(JsonElement root, ToolExecutionContext context)
     {
-        var processId = GetString(root, "process_id");
+        var processId = root.GetString("process_id");
         if (string.IsNullOrWhiteSpace(processId))
             return "Error: process_id is required.";
 
-        var maxChars = GetInt(root, "max_chars") ?? 8192;
+        var maxChars = root.GetInt("max_chars") ?? 8192;
         var log = _manager.ReadLog(processId, context.Session.Id, maxChars: maxChars);
 
         if (log is null)
@@ -115,7 +131,7 @@ public sealed class ProcessTool : IToolWithContext
 
     private async Task<string> WaitAsync(JsonElement root, ToolExecutionContext context, CancellationToken ct)
     {
-        var processId = GetString(root, "process_id");
+        var processId = root.GetString("process_id");
         if (string.IsNullOrWhiteSpace(processId))
             return "Error: process_id is required.";
 
@@ -128,7 +144,7 @@ public sealed class ProcessTool : IToolWithContext
 
     private async Task<string> KillAsync(JsonElement root, ToolExecutionContext context, CancellationToken ct)
     {
-        var processId = GetString(root, "process_id");
+        var processId = root.GetString("process_id");
         if (string.IsNullOrWhiteSpace(processId))
             return "Error: process_id is required.";
 
@@ -136,14 +152,4 @@ public sealed class ProcessTool : IToolWithContext
             ? $"Process {processId} terminated."
             : $"Error: process '{processId}' was not found.";
     }
-
-    private static string? GetString(JsonElement root, string property)
-        => root.TryGetProperty(property, out var el) && el.ValueKind == JsonValueKind.String
-            ? el.GetString()
-            : null;
-
-    private static int? GetInt(JsonElement root, string property)
-        => root.TryGetProperty(property, out var el) && el.ValueKind == JsonValueKind.Number && el.TryGetInt32(out var value)
-            ? value
-            : null;
 }
