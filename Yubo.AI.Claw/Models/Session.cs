@@ -5,11 +5,18 @@ public sealed class Session
     private int _totalInputTokens;
     private int _totalOutputTokens;
     private readonly List<ChatTurn> _history;
+    private readonly object _historyLock = new();
 
     public string Id { get; }
     public string ChannelId { get; }
     public string SenderId { get; }
-    public IReadOnlyList<ChatTurn> History => _history;
+    public IReadOnlyList<ChatTurn> History
+    {
+        get
+        {
+            lock (_historyLock) { return _history.ToArray(); }
+        }
+    }
 
     public int TotalInputTokens => _totalInputTokens;
     public int TotalOutputTokens => _totalOutputTokens;
@@ -36,34 +43,40 @@ public sealed class Session
 
     public void AddHistory(ChatTurn turn)
     {
-        _history.Add(turn);
+        lock (_historyLock) { _history.Add(turn); }
     }
 
     public void TrimHistory(int maxTurns)
     {
-        if (_history.Count > maxTurns)
+        lock (_historyLock)
         {
-            _history.RemoveRange(0, _history.Count - maxTurns);
+            if (_history.Count > maxTurns)
+            {
+                _history.RemoveRange(0, _history.Count - maxTurns);
+            }
         }
     }
 
     internal SessionDto ToDto()
     {
-        return new SessionDto
+        lock (_historyLock)
         {
-            Id = Id,
-            ChannelId = ChannelId,
-            SenderId = SenderId,
-            TotalInputTokens = _totalInputTokens,
-            TotalOutputTokens = _totalOutputTokens,
-            History = _history.Select(t => new ChatTurnDto
+            return new SessionDto
             {
-                Role = t.Role,
-                Content = t.Content,
-                Timestamp = t.Timestamp.ToUnixTimeMilliseconds()
-            }).ToList(),
-            UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
-        };
+                Id = Id,
+                ChannelId = ChannelId,
+                SenderId = SenderId,
+                TotalInputTokens = _totalInputTokens,
+                TotalOutputTokens = _totalOutputTokens,
+                History = _history.Select(t => new ChatTurnDto
+                {
+                    Role = t.Role,
+                    Content = t.Content,
+                    Timestamp = t.Timestamp.ToUnixTimeMilliseconds()
+                }).ToList(),
+                UpdatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            };
+        }
     }
 
     internal static Session FromDto(SessionDto dto)

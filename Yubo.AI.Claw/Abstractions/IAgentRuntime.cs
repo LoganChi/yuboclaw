@@ -6,9 +6,19 @@ public interface IAgentRuntime
 {
     CircuitState CircuitBreakerState { get; }
 
-    Task<string> RunAsync(Session session, string userMessage, CancellationToken ct,
-        ToolApprovalCallback? approvalCallback = null);
+    Task<string> RunAsync(
+        Session session,
+        string userMessage,
+        CancellationToken ct,
+        ToolApprovalCallback? approvalCallback = null,
+        string? systemPromptSuffix = null,
+        int? maxIterations = null);
 
-    IAsyncEnumerable<AgentStreamEvent> RunStreamingAsync(Session session, string userMessage,
-        CancellationToken ct, ToolApprovalCallback? approvalCallback = null);
+    IAsyncEnumerable<AgentStreamEvent> RunStreamingAsync(
+        Session session,
+        string userMessage,
+        CancellationToken ct,
+        ToolApprovalCallback? approvalCallback = null,
+        string? systemPromptSuffix = null,
+        int? maxIterations = null);
 }

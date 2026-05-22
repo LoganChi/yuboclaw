@@ -1,0 +1,145 @@
+一、核心机制：自动续期的 Turn 循环
+
+  这个系统的本质不是让"一次调用"跑很久，而是通过 Turn 自动续期 机制，让 AI 在多个回合之间无缝衔接工作。
+
+  ──────────────────────────────────────────────────────
+  Yubo.AI.Claw 的实现（基于 Codex goals.rs 设计参考）
+  ──────────────────────────────────────────────────────
+
+  Turn 结束 → 检查 Goal 是否 Active → 自动创建新 Turn → 注入 continuation prompt → AI 继续工作
+
+  实际代码路径：
+  1. SSE 端点（Program.cs）收到消息
+  2. 检查 GoalStore 是否有 Active 的 Goal
+     - 无 Goal → 普通模式，走 AgentRuntime.RunStreamingAsync
+     - 有 Goal → Goal 模式，走 TurnEngine.RunStreamingAsync
+  3. AI 在普通模式中调用 create_goal → SSE 端点检测到 tool_completed 事件
+     → 抑制普通模式的 Complete 事件 → 自动衔接 TurnEngine 续期
+  4. TurnEngine 内部 while 循环：
+     a. 构建 ContinuationPrompt 追加到 system prompt（通过 systemPromptSuffix 参数，不修改全局 prompt）
+     b. 调用 AgentRuntime.RunStreamingAsync（一个 Turn = 一次完整的 RunAsync 调用，含多轮工具调用）
+     c. 记录 Token 消耗到 GoalBudget
+     d. 评估 Goal 状态 → 决定续期/收尾/停止
+     e. 续期时构造续期消息，回到步骤 a
+
+  所以用户看到的是 AI 一直在跑，实际上是 TurnEngine 在自动串联多个 Turn。
+
+  二、三个核心 Prompt 模板
+
+  实际代码位于 Prompts/ 目录，通过 systemPromptSuffix 参数注入到 AgentRuntime，
+  追加到 system prompt 末尾。不伪装为 user 消息（避免多模型兼容性问题）。
+
+  1. ContinuationPrompt.cs — 每个 Turn 注入
+     - 告诉 AI 正在执行长期目标，当前第 N 个 Turn
+     - 不缩减目标范围
+     - 粗糙中间状态可接受，但最终必须完成全部要求
+     - 基于实际文件状态工作，不依赖记忆
+     - 完成后必须调用 update_goal(status=complete)
+     - 完成审计极度严格
+
+  2. BudgetLimitPrompt.cs — 预算耗尽时注入（最后一次 Turn）
+     - 不开始新工作
+     - 尽快收尾，总结进度
+     - 调用 update_goal(status=complete, summary=进度总结)
+
+  3. ObjectiveUpdatedPrompt.cs — 用户修改目标时注入
+     - 新目标取代旧目标
+     - 放弃只服务于旧目标的工作
+
+  三、状态机：5 种状态的流转
+
+  ┌──────────────────────────────────────────┐
+  │  Active  ⇄  Paused   （用户手动暂停/恢复）│
+  │    ↓                                     │
+  │  Blocked      （连续 N 次相同阻塞，N 可配）│
+  │    ↓                                     │
+  │  BudgetLimited  （Token 预算耗尽）        │
+  │    ↓                                     │
+  │  Complete     （AI 调用 update_goal 声明）│
+  └──────────────────────────────────────────┘
+
+  实现代码：
+  - Models/GoalState.cs — 枚举定义
+  - Models/Goal.cs — Goal 模型（含 RecentFailureSignatures 阻塞检测列表）
+  - TurnEngine.EvaluateTurn() — 状态评估 + 阻塞检测
+  - TurnEngine.CheckBlocked() — 连续 N 次相同签名触发 Blocked
+
+  状态转换触发方：
+  | 转换              | 触发者            | 实现             |
+  |-------------------|-------------------|------------------|
+  | → Active          | create_goal       | CreateGoalTool   |
+  | Active → Complete | update_goal       | UpdateGoalTool   |
+  | Active → Blocked  | update_goal 或自动 | UpdateGoalTool / TurnEngine |
+  | Active → Paused   | 用户 API          | POST /api/goal/{id}/pause |
+  | Paused → Active   | 用户 API          | POST /api/goal/{id}/resume |
+  | Active → BudgetLimited | Token 预算耗尽  | TurnEngine 自动  |
+
+  Blocked 恢复时自动清除 RecentFailureSignatures。
+
+  四、双层会计系统
+
+  实现代码：Models/GoalBudget.cs
+
+  | 层面          | 追踪内容                      | 作用                     |
+  |---------------|-------------------------------|--------------------------|
+  | Turn 层       | 每次 Turn 的 token 使用量增量 | (input - inputBefore) + (output - outputBefore) |
+  | Wall Clock 层 | 实际经过的秒数（可选）        | WallClockLimit 超时检查  |
+
+  Token 计算：delta = session input delta + session output delta
+  缓存 Token 不单独处理（由模型 API 层面区分）。
+
+  线程安全：Goal 状态变更加 lock(goal)，包括 Budget.RecordTurn、State 变更。
+
+  五、三个 Goal 工具
+
+  | 工具        | 文件              | 功能                                   |
+  |-------------|-------------------|----------------------------------------|
+  | create_goal | CreateGoalTool.cs | 创建目标，每个 Session 只能有一个      |
+  | get_goal    | GetGoalTool.cs    | 获取当前目标状态、进度、预算消耗       |
+  | update_goal | UpdateGoalTool.cs | AI 声明 complete/blocked              |
+
+  持久化：Goals/GoalStore.cs，基于 IMemoryStore Note 系统，key = goal:{sessionId}。
+  内存缓存（ConcurrentDictionary）+ 文件持久化。
+
+  六、普通模式 vs Goal 模式
+
+  |             | 普通模式（默认）              | Goal 模式（create_goal 后激活）       |
+  |-------------|-------------------------------|----------------------------------------|
+  | 触发条件    | 无 Goal                       | AI 调用 create_goal 或已有 Active Goal |
+  | 运行方式    | AgentRuntime 直接运行          | TurnEngine 包装，自动续期              |
+  | 停止条件    | maxIterations 用完             | Goal Complete/Blocked/BudgetLimited/MaxTurns |
+  | Token 追踪  | Session 级简单累加            | GoalBudget 级精细追踪                  |
+  | 收尾方式    | 返回文本或 "[max iterations exceeded]" | BudgetLimitPrompt 优雅收尾            |
+
+  七、SSE 事件流
+
+  Goal 模式下的事件类型：
+  | 事件类型              | 含义                                 |
+  |-----------------------|--------------------------------------|
+  | text_delta            | AI 文本输出片段                      |
+  | tool_started          | 工具调用开始                         |
+  | tool_delta            | 流式工具输出片段                     |
+  | tool_completed        | 工具调用完成                         |
+  | complete              | 普通/Goal 模式一轮结束               |
+  | limit_reached         | 达到 max iterations 或 token budget  |
+  | goal_turn_completed   | Goal 模式全部 Turn 完成              |
+
+  普通→Goal 自动衔接时，普通模式的 Complete/LimitReached 事件被抑制，
+  由 TurnEngine 的 GoalTurnCompleted 作为最终终止信号。
+
+  八、配置项
+
+  ```json
+  {
+    "Goal": {
+      "MaxTurns": 100,            // 硬性 Turn 上限（安全网）
+      "DefaultBudgetTokens": null // 默认 Token 预算，null = 无限制
+    }
+  }
+  ```
+
+  GoalConfig：
+  - MaxTurns: 硬性上限，默认 100
+  - BlockedThreshold: 阻塞阈值，默认 3
+  - DefaultBudgetTokens: 默认预算，可被 create_goal 的 budget_tokens 覆盖
+  - ProgressReportInterval: 进度报告间隔，默认 5 Turn

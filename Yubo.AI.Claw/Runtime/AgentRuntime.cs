@@ -77,14 +77,20 @@ public sealed class AgentRuntime : IAgentRuntime
         Session session,
         string userMessage,
         CancellationToken ct,
-        ToolApprovalCallback? approvalCallback = null)
+        ToolApprovalCallback? approvalCallback = null,
+        string? systemPromptSuffix = null,
+        int? maxIterations = null)
     {
         session.AddHistory(ChatTurn.User(userMessage));
         TrimHistoryIfNeeded(session);
 
-        var messages = BuildMessages(session, _systemPrompt);
+        var effectivePrompt = systemPromptSuffix != null
+            ? (_systemPrompt ?? "") + "\n\n" + systemPromptSuffix
+            : _systemPrompt;
+        var messages = BuildMessages(session, effectivePrompt);
 
-        for (var i = 0; i < _maxIterations; i++)
+        var iterations = maxIterations ?? _maxIterations;
+        for (var i = 0; i < iterations; i++)
         {
             var response = await GetChatResponseAsync(messages, ct);
             var assistantMessage = response.Messages.FirstOrDefault();
@@ -120,14 +126,20 @@ public sealed class AgentRuntime : IAgentRuntime
         Session session,
         string userMessage,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct,
-        ToolApprovalCallback? approvalCallback = null)
+        ToolApprovalCallback? approvalCallback = null,
+        string? systemPromptSuffix = null,
+        int? maxIterations = null)
     {
         session.AddHistory(ChatTurn.User(userMessage));
         TrimHistoryIfNeeded(session);
 
-        var messages = BuildMessages(session, _systemPrompt);
+        var effectivePrompt = systemPromptSuffix != null
+            ? (_systemPrompt ?? "") + "\n\n" + systemPromptSuffix
+            : _systemPrompt;
+        var messages = BuildMessages(session, effectivePrompt);
 
-        for (var i = 0; i < _maxIterations; i++)
+        var iterations = maxIterations ?? _maxIterations;
+        for (var i = 0; i < iterations; i++)
         {
             var textBuffer = new StringBuilder();
             var updates = new List<ChatResponseUpdate>();
@@ -204,7 +216,8 @@ public sealed class AgentRuntime : IAgentRuntime
             messages.Add(new ChatMessage(ChatRole.Tool, toolResults));
         }
 
-        yield return AgentStreamEvent.Complete();
+        // for 循环正常结束 = 达到 max iterations 上限
+        yield return AgentStreamEvent.LimitReached("max_iterations_exceeded");
     }
 
     /// <summary>

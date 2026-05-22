@@ -13,4 +13,6 @@ public readonly record struct AgentStreamEvent
     public static AgentStreamEvent ToolCompleted(string name, string resultStatus) => new() { Type = "tool_completed", ToolName = name, ResultStatus = resultStatus };
     public static AgentStreamEvent ErrorOccurred(string message) => new() { Type = "error", Text = message };
     public static AgentStreamEvent Complete() => new() { Type = "complete" };
+    public static AgentStreamEvent LimitReached(string reason) => new() { Type = "limit_reached", Text = reason };
+    public static AgentStreamEvent GoalTurnCompleted(string goalState, int turnCount) => new() { Type = "goal_turn_completed", Text = goalState, ResultStatus = turnCount.ToString() };
 }
