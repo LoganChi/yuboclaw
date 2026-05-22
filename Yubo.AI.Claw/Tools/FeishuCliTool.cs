@@ -18,8 +18,8 @@ public sealed class FeishuCliTool : ITool
     public string Description =>
         "Operate Feishu/Lark cloud documents, spreadsheets, wiki via CLI. " +
         "Actions: search_docs, read_doc, create_doc, update_doc, create_markdown, " +
-        "read_sheet, search_wiki. " +
-        "For reports, use create_doc with markdown content to create a cloud document and get a URL.";
+        "insert_media, read_sheet, search_wiki. " +
+        "For reports, use create_doc to create a cloud document, then insert_media to add images.";
 
     public string ParameterSchema => """
         {
@@ -27,15 +27,21 @@ public sealed class FeishuCliTool : ITool
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["search_docs", "read_doc", "create_doc", "update_doc", "create_markdown", "read_sheet", "search_wiki"],
+                    "enum": ["search_docs", "read_doc", "create_doc", "update_doc", "create_markdown", "insert_media", "read_sheet", "search_wiki"],
                     "description": "The operation to perform"
                 },
                 "query": { "type": "string", "description": "Search keyword for search_docs / search_wiki" },
-                "document_id": { "type": "string", "description": "Document ID or URL for read_doc / update_doc" },
+                "document_id": { "type": "string", "description": "Document ID or URL for read_doc / update_doc / insert_media" },
                 "title": { "type": "string", "description": "Document title for create_doc" },
                 "content": { "type": "string", "description": "Markdown content for create_doc / update_doc / create_markdown" },
                 "folder_token": { "type": "string", "description": "Parent folder token (optional, defaults to root)" },
                 "file_name": { "type": "string", "description": "File name for create_markdown (must end with .md)" },
+                "file_path": { "type": "string", "description": "Local image file path for insert_media" },
+                "image_width": { "type": "integer", "description": "Display width in pixels for insert_media" },
+                "image_height": { "type": "integer", "description": "Display height in pixels for insert_media" },
+                "caption": { "type": "string", "description": "Image caption for insert_media" },
+                "selection": { "type": "string", "description": "Text to match in document for positioning insert_media. Use 'start...end' to disambiguate. Image is inserted after the matched block." },
+                "align": { "type": "string", "enum": ["left", "center", "right"], "description": "Image alignment for insert_media (default: center)" },
                 "sheet_token": { "type": "string", "description": "Spreadsheet token for read_sheet" },
                 "sheet_id": { "type": "string", "description": "Sheet ID within spreadsheet" },
                 "range": { "type": "string", "description": "Cell range for read_sheet, e.g. 'A1:C10'" },
@@ -59,9 +65,10 @@ public sealed class FeishuCliTool : ITool
             "create_doc" => await RunWithStdinAsync(BuildCreateDocBaseArgs(root), root.GetString("content"), ct),
             "update_doc" => await RunWithStdinAsync(BuildUpdateDocBaseArgs(root), root.GetString("content"), ct),
             "create_markdown" => await RunWithStdinAsync(BuildCreateMarkdownBaseArgs(root), root.GetString("content"), ct),
+            "insert_media" => await RunInsertMediaAsync(root, ct),
             "read_sheet" => await RunCliAsync(BuildReadSheetArgs(root), ct),
             "search_wiki" => await RunCliAsync(BuildSearchWikiArgs(root), ct),
-            _ => ToolJson.Error($"Unknown action '{action}'. Supported: search_docs, read_doc, create_doc, update_doc, create_markdown, read_sheet, search_wiki")
+            _ => ToolJson.Error($"Unknown action '{action}'. Supported: search_docs, read_doc, create_doc, update_doc, create_markdown, insert_media, read_sheet, search_wiki")
         };
     }
 
@@ -120,6 +127,39 @@ public sealed class FeishuCliTool : ITool
         return sb.ToString();
     }
 
+    /// <summary>insert_media：将本地图片插入飞书文档。支持通过 selection 定位到指定段落后面。</summary>
+    private static async Task<string> RunInsertMediaAsync(JsonElement root, CancellationToken ct)
+    {
+        var docId = root.GetString("document_id") ?? "";
+        var filePath = root.GetString("file_path") ?? "";
+        var width = root.GetInt("image_width");
+        var height = root.GetInt("image_height");
+        var caption = root.GetString("caption");
+        var selection = root.GetString("selection");
+        var align = root.GetString("align");
+
+        // lark CLI 要求相对路径，所以切到图片目录
+        var dir = Path.GetDirectoryName(filePath);
+        var fileName = Path.GetFileName(filePath);
+        if (string.IsNullOrEmpty(dir)) dir = ".";
+        var relativeFile = $"./{fileName}";
+
+        var sb = new StringBuilder();
+        sb.Append($"docs +media-insert --doc {EscapeArg(docId)} --file \"{EscapeArg(relativeFile)}\" --type image --as user");
+        if (width.HasValue)
+            sb.Append($" --width {width.Value}");
+        if (height.HasValue)
+            sb.Append($" --height {height.Value}");
+        if (!string.IsNullOrEmpty(caption))
+            sb.Append($" --caption \"{EscapeArg(caption)}\"");
+        if (!string.IsNullOrEmpty(selection))
+            sb.Append($" --selection-with-ellipsis \"{EscapeArg(selection)}\"");
+        if (!string.IsNullOrEmpty(align))
+            sb.Append($" --align {align}");
+
+        return await RunCliAsync(sb.ToString(), ct, workingDirectory: dir);
+    }
+
     private static string BuildReadSheetArgs(JsonElement root)
     {
         var sheetToken = root.GetString("sheet_token") ?? "";
@@ -148,7 +188,13 @@ public sealed class FeishuCliTool : ITool
     // ── CLI 执行 ──────────────────────────────────────────
 
     /// <summary>直接执行 CLI 命令（无内容输入）</summary>
-    private static async Task<string> RunCliAsync(string args, CancellationToken ct)
+    private static Task<string> RunCliAsync(string args, CancellationToken ct, string? workingDirectory = null)
+    {
+        return RunCliInternalAsync(args, workingDirectory, stdinContent: null, ct);
+    }
+
+    /// <summary>执行 CLI 命令的核心实现</summary>
+    private static async Task<string> RunCliInternalAsync(string args, string? workingDirectory, string? stdinContent, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(args))
             return ToolJson.Error("Failed to build CLI arguments.");
@@ -161,6 +207,7 @@ public sealed class FeishuCliTool : ITool
             {
                 FileName = "cmd.exe",
                 Arguments = $"/c npx {fullArgs}",
+                WorkingDirectory = workingDirectory,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
@@ -170,6 +217,7 @@ public sealed class FeishuCliTool : ITool
             {
                 FileName = CliCommand,
                 Arguments = fullArgs,
+                WorkingDirectory = workingDirectory,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
