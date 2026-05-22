@@ -22,13 +22,26 @@ public class FeishuToolTests
     [Fact]
     public async Task FeishuTool_NoCredentials_ReturnsError()
     {
-        var config = new FeishuConfig { AppId = "", AppSecret = "" };
-        var tool = new FeishuTool(config);
+        // 清除环境变量，确保测试不受外部环境干扰
+        var origId = Environment.GetEnvironmentVariable("FEISHU_APP_ID");
+        var origSecret = Environment.GetEnvironmentVariable("FEISHU_APP_SECRET");
+        Environment.SetEnvironmentVariable("FEISHU_APP_ID", null);
+        Environment.SetEnvironmentVariable("FEISHU_APP_SECRET", null);
+        try
+        {
+            var config = new FeishuConfig { AppId = "", AppSecret = "" };
+            var tool = new FeishuTool(config);
 
         var args = """{"action":"search_docs","query":"test"}""";
         var result = await tool.ExecuteAsync(args, CancellationToken.None);
 
         Assert.Contains("credentials", result, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("FEISHU_APP_ID", origId);
+            Environment.SetEnvironmentVariable("FEISHU_APP_SECRET", origSecret);
+        }
     }
 
     [Fact]
@@ -119,13 +132,13 @@ public class FeishuToolTests
 
     // ── 真实 API 测试（无凭证跳过）──────────────────────────
 
-    [Fact]
+    [Fact(Skip = "个人版飞书不支持文档搜索，需要企业版")]
     public async Task FeishuTool_SearchDocs_RealApi()
     {
         var appId = Environment.GetEnvironmentVariable("FEISHU_APP_ID");
         var appSecret = Environment.GetEnvironmentVariable("FEISHU_APP_SECRET");
         if (string.IsNullOrWhiteSpace(appId) || string.IsNullOrWhiteSpace(appSecret))
-            return; // 跳过：没有飞书凭证
+            return;
 
         var config = new FeishuConfig { AppId = appId, AppSecret = appSecret };
         var tool = new FeishuTool(config);

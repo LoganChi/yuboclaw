@@ -23,7 +23,8 @@ public sealed class FeishuTool : ITool, IToolActionDescriptorProvider, IDisposab
 
     public string Name => "feishu";
     public string Description =>
-        "Interact with Feishu (Lark): search docs, read documents, send messages. " +
+        "Interact with Feishu (Lark): read documents, send messages. " +
+        "search_docs requires enterprise plan. " +
         "Requires FEISHU_APP_ID and FEISHU_APP_SECRET credentials.";
     public string ParameterSchema => """
         {
