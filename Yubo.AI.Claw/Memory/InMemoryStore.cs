@@ -29,6 +29,11 @@ public sealed class InMemoryStore : IMemoryStore
         return ValueTask.CompletedTask;
     }
 
+    public ValueTask<IReadOnlyList<string>> ListSessionIdsAsync(CancellationToken ct)
+    {
+        return new(_sessions.Keys.ToArray());
+    }
+
     public ValueTask<string?> LoadNoteAsync(string key, CancellationToken ct)
     {
         _notes.TryGetValue(key, out var value);

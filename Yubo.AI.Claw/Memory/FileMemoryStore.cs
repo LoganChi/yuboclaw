@@ -87,6 +87,15 @@ public sealed class FileMemoryStore : IMemoryStore
         return ValueTask.CompletedTask;
     }
 
+    public ValueTask<IReadOnlyList<string>> ListSessionIdsAsync(CancellationToken ct)
+    {
+        var ids = Directory.GetFiles(_sessionsDir, "*.json")
+            .Select(f => Path.GetFileNameWithoutExtension(f))
+            .Where(id => !string.IsNullOrEmpty(id))
+            .ToArray();
+        return new(ids);
+    }
+
     // ── Note 操作 ─────────────────────────────────────────────
 
     public async ValueTask<string?> LoadNoteAsync(string key, CancellationToken ct)
