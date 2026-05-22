@@ -15,7 +15,7 @@ var llmApiKey = config["LLM:ApiKey"] ?? throw new InvalidOperationException("Mis
 var llmModel = config["LLM:Model"] ?? "glm-5.1";
 
 // ── ChatClient ──────────────────────────────────────────
-var openAiOptions = new OpenAIClientOptions { Endpoint = new Uri(llmEndpoint) };
+var openAiOptions = new OpenAIClientOptions { Endpoint = new Uri(llmEndpoint), NetworkTimeout = TimeSpan.FromMinutes(5) };
 var openAiClient = new OpenAIClient(new ApiKeyCredential(llmApiKey), openAiOptions);
 var chatClient = openAiClient.GetChatClient(llmModel).AsIChatClient();
 
@@ -35,19 +35,47 @@ var toolingConfig = new ToolingConfig
     WebFetchTimeoutSeconds = int.TryParse(config["Tools:WebFetchTimeoutSeconds"], out var wfts) ? wfts : 30,
 };
 
+// ── TaskRegistry ────────────────────────────────────────
+var taskRegistry = new TaskRegistry();
+
+// ── Goal 模式 ──────────────────────────────────────────
+var goalConfig = new GoalConfig
+{
+    MaxTurns = int.TryParse(config["Goal:MaxTurns"], out var mt) ? mt : 100,
+    DefaultBudgetTokens = int.TryParse(config["Goal:DefaultBudgetTokens"], out var dbt) ? dbt : null,
+};
+var goalStore = new GoalStore(memoryStore);
+
 var tools = new List<ITool>
 {
     new FileReadTool(toolingConfig),
     new WebFetchTool(toolingConfig),
     new MemoryNoteTool(memoryStore),
     new MemorySearchTool(memoryStore),
+    new MemoryGetTool(memoryStore),
+    new TodoTool(taskRegistry),
+    new TaskListTool(taskRegistry),
+    new TaskOutputTool(taskRegistry),
+    new TaskStopTool(taskRegistry),
+    // Goal 工具
+    new CreateGoalTool(goalStore, goalConfig),
+    new GetGoalTool(goalStore),
+    new UpdateGoalTool(goalStore),
 };
 
 if (toolingConfig.AllowShell)
+{
     tools.Add(new ShellTool(toolingConfig));
+    tools.Add(new ProcessTool(new ProcessManager(), toolingConfig, taskRegistry));
+}
 
 if (toolingConfig.AllowedWriteRoots is { Length: > 0 })
     tools.Add(new FileWriteTool(toolingConfig));
+
+// FeishuCli（可选，需要 lark-cli 认证）
+var enableFeishuCli = bool.TryParse(config["FeishuCli:Enabled"], out var efc) && efc;
+if (enableFeishuCli)
+    tools.Add(new FeishuCliTool());
 
 // WebSearch（可选，需要 API Key）
 var searchApiKey = config["WebSearch:ApiKey"] ?? Environment.GetEnvironmentVariable("TAVILY_API_KEY") ?? "";
@@ -67,11 +95,18 @@ var skills = SkillLoader.LoadFromDirectory(skillsDir);
 var systemPrompt = config["SystemPrompt"] ?? "你是一个有用的AI助手。";
 var enrichedPrompt = SkillPromptBuilder.BuildPrompt(systemPrompt, skills);
 
+// ── Hooks ────────────────────────────────────────────────
+IToolHook progressHook = new ConsoleProgressHook();
+
 // ── AgentRuntime ────────────────────────────────────────
-var runtime = new AgentRuntime(chatClient, tools, enrichedPrompt, [], maxHistoryTurns: 30);
+var runtime = new AgentRuntime(chatClient, tools, enrichedPrompt, [progressHook], maxHistoryTurns: 30);
+
+// ── TurnEngine（Goal 模式） ──────────────────────────────
+var turnEngine = new TurnEngine(runtime, goalStore, goalConfig);
 
 // ── Session 存储 ────────────────────────────────────────
 var sessions = new ConcurrentDictionary<string, Session>();
+var chatLocks = new ConcurrentDictionary<string, SemaphoreSlim>();
 
 // ── JSON 序列化选项（大小写不敏感） ─────────────────────
 var JsonOptions = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
@@ -79,6 +114,79 @@ var JsonOptions = new JsonSerializerOptions { PropertyNameCaseInsensitive = true
 var app = builder.Build();
 
 app.UseStaticFiles();
+
+// ── 飞书 Channel（可选） ────────────────────────────────
+FeishuChannel? feishuChannel = null;
+var feishuAppId = config["Feishu:AppId"] ?? Environment.GetEnvironmentVariable("FEISHU_APP_ID") ?? "";
+var feishuAppSecret = config["Feishu:AppSecret"] ?? Environment.GetEnvironmentVariable("FEISHU_APP_SECRET") ?? "";
+var feishuVerificationToken = config["Feishu:VerificationToken"]
+    ?? Environment.GetEnvironmentVariable("FEISHU_VERIFICATION_TOKEN") ?? "";
+if (!string.IsNullOrEmpty(feishuAppId) && !string.IsNullOrEmpty(feishuAppSecret))
+{
+    feishuChannel = new FeishuChannel(new FeishuConfig
+    {
+        AppId = feishuAppId,
+        AppSecret = feishuAppSecret,
+        BaseUrl = "https://open.feishu.cn",
+        TimeoutSeconds = 30
+    }, feishuVerificationToken);
+    app.Lifetime.ApplicationStopping.Register(() => feishuChannel.Dispose());
+}
+
+// ── 飞书 Webhook 端点 ────────────────────────────────────
+if (feishuChannel is not null)
+{
+    app.MapPost("/api/feishu/webhook", async (HttpContext ctx) =>
+    {
+        using var reader = new StreamReader(ctx.Request.Body);
+        var body = await reader.ReadToEndAsync(ctx.RequestAborted);
+        Console.WriteLine($"[FeishuWebhook] 收到请求: {Truncate(body, 500)}");
+
+        var result = await feishuChannel.HandleWebhookAsync(body, ctx.RequestAborted);
+        Console.WriteLine($"[FeishuWebhook] 解析结果: Challenge={result.Challenge}, IsMessage={result.IsMessageEvent}, IsBot={result.IsBotEvent}, ChatId={result.ChatId}, Text={result.Text}");
+
+        // Challenge URL 验证
+        if (result.Challenge is not null)
+        {
+            ctx.Response.ContentType = "application/json";
+            await ctx.Response.WriteAsync($"{{\"challenge\":\"{result.Challenge}\"}}", ctx.RequestAborted);
+            return;
+        }
+
+        // 非消息事件或 bot 消息，忽略
+        if (!result.IsMessageEvent || result.IsBotEvent || string.IsNullOrWhiteSpace(result.Text))
+            return;
+
+        // 异步处理 AI 回复（飞书要求 3 秒内返回 200）
+        var chatId = result.ChatId!;
+        var text = result.Text;
+        _ = Task.Run(async () =>
+        {
+            // 按 chatId 排队，同一聊天的消息顺序处理
+            var sem = chatLocks.GetOrAdd(chatId, _ => new SemaphoreSlim(1, 1));
+            await sem.WaitAsync();
+            try
+            {
+                var sessionId = $"feishu:{chatId}";
+                var session = sessions.GetOrAdd(sessionId, id => new Session("feishu", id));
+                Console.WriteLine($"[FeishuWebhook] 开始处理: ChatId={chatId}, Text={text}");
+                var reply = await runtime.RunAsync(session, text, CancellationToken.None,
+                    approvalCallback: (_, _, _) => new ValueTask<bool>(true));
+                Console.WriteLine($"[FeishuWebhook] AI 回复: ChatId={chatId}, Reply={Truncate(reply, 200)}");
+                await feishuChannel.SendAsync(chatId, reply, CancellationToken.None);
+                Console.WriteLine($"[FeishuWebhook] 发送成功: ChatId={chatId}");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[FeishuWebhook] AI 处理异常: ChatId={chatId}, Error={ex}");
+            }
+            finally
+            {
+                sem.Release();
+            }
+        }, CancellationToken.None);
+    });
+}
 
 // ── Skill 热重载 ────────────────────────────────────────
 var enableSkillWatch = bool.TryParse(config["Skills:Watch"], out var sw) && sw;
@@ -120,13 +228,30 @@ app.MapPost("/api/chat/stream", async (HttpContext ctx) =>
 
     try
     {
-        await foreach (var evt in runtime.RunStreamingAsync(
-            session, req.Message, cts.Token,
-            approvalCallback: (_, _, _) => new ValueTask<bool>(true)))
+        // 检查是否有活跃 Goal → Goal 模式
+        var goal = await goalStore.LoadAsync(session.Id, cts.Token);
+        if (goal is not null && goal.State == GoalState.Active)
         {
-            var json = JsonSerializer.Serialize(evt);
-            await ctx.Response.WriteAsync($"data: {json}\n\n", cts.Token);
-            await ctx.Response.Body.FlushAsync(cts.Token);
+            await foreach (var evt in turnEngine.RunStreamingAsync(
+                session, req.Message, goal, cts.Token,
+                approvalCallback: (_, _, _) => new ValueTask<bool>(true)))
+            {
+                var json = JsonSerializer.Serialize(evt);
+                await ctx.Response.WriteAsync($"data: {json}\n\n", cts.Token);
+                await ctx.Response.Body.FlushAsync(cts.Token);
+            }
+        }
+        else
+        {
+            // 普通模式
+            await foreach (var evt in runtime.RunStreamingAsync(
+                session, req.Message, cts.Token,
+                approvalCallback: (_, _, _) => new ValueTask<bool>(true)))
+            {
+                var json = JsonSerializer.Serialize(evt);
+                await ctx.Response.WriteAsync($"data: {json}\n\n", cts.Token);
+                await ctx.Response.Body.FlushAsync(cts.Token);
+            }
         }
     }
     catch (OperationCanceledException) { }
@@ -159,9 +284,84 @@ app.MapGet("/api/sessions/{id}/stats", (string id) =>
 // ── 工具列表（前端展示） ─────────────────────────────────
 app.MapGet("/api/tools", () => tools.Select(t => new { t.Name, t.Description }).ToList());
 
+// ── Goal 管理 API ──────────────────────────────────────
+app.MapGet("/api/goal/{sessionId}", async (string sessionId) =>
+{
+    var goal = await goalStore.LoadAsync(sessionId, CancellationToken.None);
+    if (goal is null)
+        return Results.NotFound();
+
+    return Results.Ok(new
+    {
+        goal.Id,
+        goal.Description,
+        goal.State,
+        goal.Summary,
+        TurnCount = goal.Budget.TurnCount,
+        ConsumedTokens = goal.Budget.ConsumedTokens,
+        BudgetTokens = goal.Budget.TotalBudgetTokens,
+        goal.CreatedAt,
+        goal.UpdatedAt
+    });
+});
+
+app.MapPost("/api/goal/{sessionId}/pause", async (string sessionId) =>
+{
+    var goal = await goalStore.LoadAsync(sessionId, CancellationToken.None);
+    if (goal is null)
+        return Results.NotFound("No goal found.");
+
+    if (goal.State != GoalState.Active)
+        return Results.BadRequest($"Cannot pause goal in state {goal.State}.");
+
+    goal.State = GoalState.Paused;
+    await goalStore.SaveAsync(goal, CancellationToken.None);
+    return Results.Ok(new { goal.State });
+});
+
+app.MapPost("/api/goal/{sessionId}/resume", async (string sessionId) =>
+{
+    var goal = await goalStore.LoadAsync(sessionId, CancellationToken.None);
+    if (goal is null)
+        return Results.NotFound("No goal found.");
+
+    if (goal.State != GoalState.Paused && goal.State != GoalState.Blocked)
+        return Results.BadRequest($"Cannot resume goal in state {goal.State}.");
+
+    goal.State = GoalState.Active;
+    goal.RecentFailureSignatures.Clear();
+    await goalStore.SaveAsync(goal, CancellationToken.None);
+    return Results.Ok(new { goal.State });
+});
+
 // ── SPA fallback ────────────────────────────────────────
 app.MapFallbackToFile("index.html");
 
 app.Run($"http://0.0.0.0:{config["Port"] ?? "5000"}");
+
+static string Truncate(string s, int max) => s.Length <= max ? s : s[..max] + "...";
+
+/// <summary>每轮工具调用打印进度到控制台</summary>
+file sealed class ConsoleProgressHook : IToolHook
+{
+    private int _step;
+    public string Name => "console_progress";
+
+    public ValueTask<bool> BeforeExecuteAsync(string toolName, string arguments, CancellationToken ct)
+    {
+        _step++;
+        var shortArgs = arguments.Length > 120 ? arguments[..120] + "..." : arguments;
+        Console.WriteLine($"  [步骤 {_step}] 调用: {toolName}  {shortArgs}");
+        return new(true);
+    }
+
+    public ValueTask AfterExecuteAsync(string toolName, string arguments, string result, TimeSpan duration, bool failed, CancellationToken ct)
+    {
+        var status = failed ? "失败" : "完成";
+        var preview = result.Length > 100 ? result[..100] + "..." : result;
+        Console.WriteLine($"           {status} ({duration.TotalMilliseconds:F0}ms) → {preview}");
+        return ValueTask.CompletedTask;
+    }
+}
 
 record ChatRequest(string? Message, string? SessionId);
