@@ -77,6 +77,19 @@ var enableFeishuCli = bool.TryParse(config["FeishuCli:Enabled"], out var efc) &&
 if (enableFeishuCli)
     tools.Add(new FeishuCliTool());
 
+// ImageGen（可选，需要 SenseNova API Key）
+var imageGenKey = config["ImageGen:ApiKey"] ?? Environment.GetEnvironmentVariable("SENSENOVA_API_KEY") ?? "";
+if (!string.IsNullOrEmpty(imageGenKey))
+{
+    tools.Add(new ImageGenTool(new ImageGenConfig
+    {
+        ApiKey = imageGenKey,
+        Model = config["ImageGen:Model"] ?? "sensenova-u1-fast",
+        Size = config["ImageGen:Size"] ?? "1024x1024",
+        OutputDirectory = Path.Combine(Path.GetTempPath(), "yubo-claw-images")
+    }));
+}
+
 // WebSearch（可选，需要 API Key）
 var searchApiKey = config["WebSearch:ApiKey"] ?? Environment.GetEnvironmentVariable("TAVILY_API_KEY") ?? "";
 if (!string.IsNullOrEmpty(searchApiKey))
@@ -99,7 +112,7 @@ var enrichedPrompt = SkillPromptBuilder.BuildPrompt(systemPrompt, skills);
 IToolHook progressHook = new ConsoleProgressHook();
 
 // ── AgentRuntime ────────────────────────────────────────
-var runtime = new AgentRuntime(chatClient, tools, enrichedPrompt, [progressHook], maxHistoryTurns: 30);
+var runtime = new AgentRuntime(chatClient, tools, enrichedPrompt, [progressHook], maxHistoryTurns: 30, maxIterations: 30);
 
 // ── TurnEngine（Goal 模式） ──────────────────────────────
 var turnEngine = new TurnEngine(runtime, goalStore, goalConfig);
@@ -228,12 +241,14 @@ app.MapPost("/api/chat/stream", async (HttpContext ctx) =>
 
     try
     {
-        // 检查是否有活跃 Goal → Goal 模式
-        var goal = await goalStore.LoadAsync(session.Id, cts.Token);
-        if (goal is not null && goal.State == GoalState.Active)
+        // 检查是否已有活跃 Goal
+        var existingGoal = await goalStore.LoadAsync(session.Id, cts.Token);
+
+        if (existingGoal is not null && existingGoal.State == GoalState.Active)
         {
+            // 已在 Goal 模式中 → 直接走 TurnEngine
             await foreach (var evt in turnEngine.RunStreamingAsync(
-                session, req.Message, goal, cts.Token,
+                session, req.Message, existingGoal, cts.Token,
                 approvalCallback: (_, _, _) => new ValueTask<bool>(true)))
             {
                 var json = JsonSerializer.Serialize(evt);
@@ -243,14 +258,44 @@ app.MapPost("/api/chat/stream", async (HttpContext ctx) =>
         }
         else
         {
-            // 普通模式
+            // 普通模式 → 检测是否在本次请求中创建了 Goal
+            var goalCreated = false;
             await foreach (var evt in runtime.RunStreamingAsync(
                 session, req.Message, cts.Token,
                 approvalCallback: (_, _, _) => new ValueTask<bool>(true)))
             {
+                // 检测 create_goal 工具调用完成
+                if (evt.Type == "tool_completed" && evt.ToolName == "create_goal"
+                    && evt.ResultStatus == "success")
+                {
+                    goalCreated = true;
+                }
+
+                // Goal 创建后抑制普通模式的 Complete/LimitReached，
+                // 由后续 TurnEngine 发出终止信号
+                if (goalCreated && (evt.Type == "complete" || evt.Type == "limit_reached"))
+                    continue;
+
                 var json = JsonSerializer.Serialize(evt);
                 await ctx.Response.WriteAsync($"data: {json}\n\n", cts.Token);
                 await ctx.Response.Body.FlushAsync(cts.Token);
+            }
+
+            // 如果在本次请求中创建了 Goal → 自动衔接 TurnEngine 续期
+            if (goalCreated)
+            {
+                var newGoal = await goalStore.LoadAsync(session.Id, cts.Token);
+                if (newGoal is not null && newGoal.State == GoalState.Active)
+                {
+                    await foreach (var evt in turnEngine.RunStreamingAsync(
+                        session, "继续执行目标", newGoal, cts.Token,
+                        approvalCallback: (_, _, _) => new ValueTask<bool>(true)))
+                    {
+                        var json = JsonSerializer.Serialize(evt);
+                        await ctx.Response.WriteAsync($"data: {json}\n\n", cts.Token);
+                        await ctx.Response.Body.FlushAsync(cts.Token);
+                    }
+                }
             }
         }
     }
@@ -314,7 +359,7 @@ app.MapPost("/api/goal/{sessionId}/pause", async (string sessionId) =>
     if (goal.State != GoalState.Active)
         return Results.BadRequest($"Cannot pause goal in state {goal.State}.");
 
-    goal.State = GoalState.Paused;
+    lock (goal) { goal.State = GoalState.Paused; }
     await goalStore.SaveAsync(goal, CancellationToken.None);
     return Results.Ok(new { goal.State });
 });
@@ -328,8 +373,11 @@ app.MapPost("/api/goal/{sessionId}/resume", async (string sessionId) =>
     if (goal.State != GoalState.Paused && goal.State != GoalState.Blocked)
         return Results.BadRequest($"Cannot resume goal in state {goal.State}.");
 
-    goal.State = GoalState.Active;
-    goal.RecentFailureSignatures.Clear();
+    lock (goal)
+    {
+        goal.State = GoalState.Active;
+        goal.RecentFailureSignatures.Clear();
+    }
     await goalStore.SaveAsync(goal, CancellationToken.None);
     return Results.Ok(new { goal.State });
 });
