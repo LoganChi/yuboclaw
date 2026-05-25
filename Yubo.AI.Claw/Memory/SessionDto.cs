@@ -11,6 +11,7 @@ public sealed class SessionDto
     public string SenderId { get; set; } = "";
     public int TotalInputTokens { get; set; }
     public int TotalOutputTokens { get; set; }
+    public int LastKnownContextTokens { get; set; }
     public List<ChatTurnDto> History { get; set; } = [];
     public long UpdatedAt { get; set; }
 }

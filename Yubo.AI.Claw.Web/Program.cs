@@ -87,7 +87,7 @@ if (!string.IsNullOrEmpty(imageGenKey))
         Model = config["ImageGen:Model"] ?? "sensenova-u1-fast",
         Size = config["ImageGen:Size"] ?? "1024x1024",
         OutputDirectory = Path.Combine(Path.GetTempPath(), "yubo-claw-images")
-    }));
+    }, taskRegistry));
 }
 
 // WebSearch（可选，需要 API Key）
@@ -112,7 +112,13 @@ var enrichedPrompt = SkillPromptBuilder.BuildPrompt(systemPrompt, skills);
 IToolHook progressHook = new ConsoleProgressHook();
 
 // ── AgentRuntime ────────────────────────────────────────
-var runtime = new AgentRuntime(chatClient, tools, enrichedPrompt, [progressHook], maxHistoryTurns: 30, maxIterations: 30);
+var compactionPolicy = new CompactionPolicy
+{
+    TriggerTokenThreshold = int.TryParse(config["Compaction:TriggerTokenThreshold"], out var ttt) ? ttt : 160_000,
+    Enabled = !bool.TryParse(config["Compaction:Enabled"], out var ce) || ce,
+};
+var runtime = new AgentRuntime(chatClient, tools, enrichedPrompt, [progressHook],
+    maxHistoryTurns: 30, maxIterations: 30, compactionPolicy: compactionPolicy);
 
 // ── TurnEngine（Goal 模式） ──────────────────────────────
 var turnEngine = new TurnEngine(runtime, goalStore, goalConfig);

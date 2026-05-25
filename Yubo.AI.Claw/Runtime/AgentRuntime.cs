@@ -20,6 +20,7 @@ public sealed class AgentRuntime : IAgentRuntime
     private readonly int? _maxHistoryTurns;
     private readonly int? _maxTotalTokens;
     private readonly CircuitBreaker? _circuitBreaker;
+    private readonly CompactionPolicy? _compactionPolicy;
 
     public AgentRuntime(IChatClient chatClient)
         : this(chatClient, [], null, [], null, null, null, null) { }
@@ -45,7 +46,8 @@ public sealed class AgentRuntime : IAgentRuntime
         int? maxHistoryTurns = null,
         int? maxTotalTokens = null,
         CircuitBreaker? circuitBreaker = null,
-        int? maxIterations = null)
+        int? maxIterations = null,
+        CompactionPolicy? compactionPolicy = null)
     {
         _chatClient = chatClient;
         _tools = tools.ToDictionary(t => t.Name);
@@ -56,6 +58,7 @@ public sealed class AgentRuntime : IAgentRuntime
         _maxHistoryTurns = maxHistoryTurns;
         _maxTotalTokens = maxTotalTokens;
         _circuitBreaker = circuitBreaker;
+        _compactionPolicy = compactionPolicy;
 
         if (tools.Count > 0)
         {
@@ -93,6 +96,14 @@ public sealed class AgentRuntime : IAgentRuntime
         var iterations = maxIterations ?? _maxIterations;
         for (var i = 0; i < iterations; i++)
         {
+            // 上下文压缩检查：活跃 token 超过阈值时自动压缩
+            if (i > 0 && ShouldCompact(session))
+            {
+                await CompactAsync(session, ct);
+                // 压缩后需要重新构建消息
+                messages = BuildMessages(session, effectivePrompt);
+            }
+
             var response = await GetChatResponseAsync(messages, ct);
             var assistantMessage = response.Messages.FirstOrDefault();
             if (assistantMessage == null)
@@ -142,6 +153,13 @@ public sealed class AgentRuntime : IAgentRuntime
         var iterations = maxIterations ?? _maxIterations;
         for (var i = 0; i < iterations; i++)
         {
+            // 上下文压缩检查：活跃 token 超过阈值时自动压缩
+            if (i > 0 && ShouldCompact(session))
+            {
+                await CompactAsync(session, ct);
+                messages = BuildMessages(session, effectivePrompt);
+            }
+
             var textBuffer = new StringBuilder();
             var updates = new List<ChatResponseUpdate>();
 
@@ -541,12 +559,41 @@ public sealed class AgentRuntime : IAgentRuntime
         session.AddTokenUsage(
             (int)(usage.InputTokenCount ?? 0),
             (int)(usage.OutputTokenCount ?? 0));
+
+        // 用 API 返回的真实 input token 数更新活跃上下文 token
+        if (usage.InputTokenCount.HasValue)
+        {
+            session.UpdateContextTokens((int)usage.InputTokenCount.Value);
+        }
     }
 
     private bool IsTokenBudgetExceeded(Session session)
     {
         return _maxTotalTokens.HasValue &&
                session.TotalInputTokens + session.TotalOutputTokens > _maxTotalTokens.Value;
+    }
+
+    private bool ShouldCompact(Session session)
+    {
+        return _compactionPolicy?.Enabled == true &&
+               session.LastKnownContextTokens >= _compactionPolicy.TriggerTokenThreshold;
+    }
+
+    private async Task CompactAsync(Session session, CancellationToken ct)
+    {
+        var compactor = new ContextCompactor(_chatClient, _compactionPolicy!);
+        var result = await compactor.CompactAsync(session, ct);
+        if (result.Success)
+        {
+            Console.WriteLine(
+                $"[AgentRuntime] 上下文压缩完成: {result.TokensBefore} → " +
+                $"{session.LastKnownContextTokens} tokens");
+        }
+        else
+        {
+            Console.WriteLine(
+                $"[AgentRuntime] 上下文压缩失败: {result.ErrorMessage}");
+        }
     }
 
     private static List<ChatMessage> BuildMessages(Session session, string? systemPrompt)

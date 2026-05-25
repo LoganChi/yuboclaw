@@ -6,3 +6,12 @@ riderModule.iml
 appsettings.json
 appsettings.*.json
 output/
+
+# IDE
+.idea/
+*.DotSettings.user
+.claude/
+
+# Temp
+JobselfYubo.AI.Clawtmp-inspect/
+nul
