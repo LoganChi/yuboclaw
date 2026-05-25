@@ -77,13 +77,13 @@ var searchApiKey = config["WebSearch:ApiKey"]
 var tools = new List<ITool>
 {
     new FileReadTool(toolingConfig),
+    new ListDirectoryTool(toolingConfig),
     new WebFetchTool(toolingConfig),
     new ShellTool(toolingConfig),
     new MemoryNoteTool(memoryStore),
     new MemorySearchTool(memoryStore),
     new MemoryGetTool(memoryStore),
-    // Goal 工具（AI 通过 create_goal 进入 Goal 模式）
-    new CreateGoalTool(goalStore, goalConfig),
+    // Goal 工具（Goal 由代码预创建，AI 通过 get/update 管理）
     new GetGoalTool(goalStore),
     new UpdateGoalTool(goalStore, goalConfig),
 };

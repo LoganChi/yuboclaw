@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Linq;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
@@ -205,6 +206,17 @@ public sealed class AgentRuntime : IAgentRuntime
             }
 
             var functionCalls = AccumulateFunctionCalls(updates);
+
+            // 流式模式下从 ChatResponseUpdate.Contents 中提取 UsageContent（通常在最后一个 update）
+            UsageDetails? streamingUsage = null;
+            foreach (var upd in updates)
+            {
+                var usageContent = upd.Contents?.OfType<UsageContent>().FirstOrDefault();
+                if (usageContent?.Details != null)
+                    streamingUsage = usageContent.Details;
+            }
+            if (streamingUsage != null)
+                ApplyUsage(session, streamingUsage);
 
             // 无工具调用 → 最终文本响应，循环结束
             if (functionCalls.Count == 0)

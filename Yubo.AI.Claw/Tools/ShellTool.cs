@@ -38,7 +38,7 @@ public sealed class ShellTool : ITool, IToolActionDescriptorProvider
         var isWindows = OperatingSystem.IsWindows();
         var psi = new ProcessStartInfo
         {
-            FileName = isWindows ? "cmd.exe" : "/bin/sh",
+            FileName = isWindows ? "powershell.exe" : "/bin/sh",
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
@@ -47,7 +47,8 @@ public sealed class ShellTool : ITool, IToolActionDescriptorProvider
 
         if (isWindows)
         {
-            psi.ArgumentList.Add("/c");
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-Command");
             psi.ArgumentList.Add(command);
         }
         else
