@@ -6,33 +6,44 @@ namespace Yubo.AI.Claw;
 /// <summary>
 /// 图片生成工具（仅支持 SenseNova / 商汤）。
 /// 使用 OpenAI 兼容接口 POST /v1/images/generations。
+/// 每次生成注册为 Task，可通过 task_list 追踪。
 /// </summary>
-public sealed class ImageGenTool : ITool, IDisposable
+public sealed class ImageGenTool : IToolWithContext, IDisposable
 {
     private readonly ImageGenConfig _config;
     private readonly HttpClient _http;
+    private readonly TaskRegistry? _taskRegistry;
 
-    public ImageGenTool(ImageGenConfig config, HttpClient? httpClient = null)
+    public ImageGenTool(ImageGenConfig config, TaskRegistry? taskRegistry = null, HttpClient? httpClient = null)
     {
         _config = config;
+        _taskRegistry = taskRegistry;
         _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(config.TimeoutSeconds) };
     }
 
     public string Name => "image_gen";
-    public string Description => "Generate an image from a text prompt using SenseNova. Returns the URL of the generated image.";
+    public string Description =>
+        "Generate an image from a text prompt using SenseNova U1. " +
+        "Supports readable text rendering when prompt explicitly specifies text content, font style, and visual enhancement. " +
+        "Use negative_prompt to exclude unwanted elements. " +
+        "Each generation is tracked as a task.";
+
     public string ParameterSchema => """
         {
           "type": "object",
           "properties": {
-            "prompt": { "type": "string", "description": "Detailed visual description of the image to generate. Describe colors, shapes, composition, layout. Avoid requesting text/numbers/labels in the image." },
+            "prompt": { "type": "string", "description": "Detailed visual description. For text: explicitly specify content ('标题文字'行情分析''), font style (bold sans-serif), position (top center), and visual enhancement (white text with dark semi-transparent background). Describe colors, shapes, composition." },
             "size": { "type": "string", "description": "Image size: 1024x1024, 1920x1080, 2048x2048", "default": "1920x1080" },
-            "negative_prompt": { "type": "string", "description": "What to avoid in the generated image, e.g. 'text, words, blurry, watermark'" }
+            "negative_prompt": { "type": "string", "description": "What to avoid: 'blurry, low quality, distorted, watermark, deformed'" }
           },
           "required": ["prompt"]
         }
         """;
 
-    public async ValueTask<string> ExecuteAsync(string argumentsJson, CancellationToken ct)
+    public ValueTask<string> ExecuteAsync(string argumentsJson, CancellationToken ct)
+        => ExecuteAsync(argumentsJson, null, ct);
+
+    public async ValueTask<string> ExecuteAsync(string argumentsJson, ToolExecutionContext context, CancellationToken ct)
     {
         var apiKey = ResolveKey();
         if (string.IsNullOrWhiteSpace(apiKey))
@@ -42,6 +53,23 @@ public sealed class ImageGenTool : ITool, IDisposable
         var prompt = args.RootElement.GetProperty("prompt").GetString()!;
         var size = args.RootElement.TryGetProperty("size", out var s) ? s.GetString() ?? _config.Size : _config.Size;
         var negativePrompt = args.RootElement.TryGetProperty("negative_prompt", out var np) ? np.GetString() : null;
+
+        // 注册 Task
+        var taskId = $"img-{Guid.NewGuid():N}";
+        var taskState = _taskRegistry?.Register(new AgentTaskState
+        {
+            Id = taskId,
+            Type = TaskType.Process,
+            Status = TaskStatus.Running,
+            OwnerId = context?.Session.Id ?? "unknown",
+            Label = "图片生成",
+            Description = prompt.Length > 80 ? prompt[..80] + "..." : prompt,
+            Metadata = new Dictionary<string, string>
+            {
+                ["prompt"] = prompt,
+                ["size"] = size,
+            }
+        });
 
         var endpoint = "https://token.sensenova.cn/v1/images/generations";
 
@@ -58,7 +86,10 @@ public sealed class ImageGenTool : ITool, IDisposable
             if (!response.IsSuccessStatusCode)
             {
                 var errorBody = await response.Content.ReadAsStringAsync(ct);
-                return $"Error: Image generation failed (HTTP {(int)response.StatusCode}): {Truncate(errorBody, 500)}";
+                var errorMsg = $"Error: Image generation failed (HTTP {(int)response.StatusCode}): {Truncate(errorBody, 500)}";
+                _taskRegistry?.UpdateStatus(taskId, TaskStatus.Failed);
+                _taskRegistry?.SetOutput(taskId, errorMsg);
+                return errorMsg;
             }
 
             using var doc = await JsonDocument.ParseAsync(
@@ -70,7 +101,11 @@ public sealed class ImageGenTool : ITool, IDisposable
                 var imageUrl = first.TryGetProperty("url", out var u) ? u.GetString() : null;
 
                 if (imageUrl is null)
+                {
+                    _taskRegistry?.UpdateStatus(taskId, TaskStatus.Failed);
+                    _taskRegistry?.SetOutput(taskId, "No URL returned");
                     return "Image generated but no URL returned.";
+                }
 
                 // 下载图片到本地
                 var localPath = await DownloadImageAsync(imageUrl, ct);
@@ -78,20 +113,35 @@ public sealed class ImageGenTool : ITool, IDisposable
                 var sb = new StringBuilder();
                 sb.AppendLine($"Image URL: {imageUrl}");
                 if (localPath is not null)
+                {
                     sb.AppendLine($"Saved to: {localPath}");
+                    if (taskState is not null)
+                        taskState.Metadata["local_path"] = localPath;
+                }
 
-                return sb.ToString().TrimEnd();
+                var result = sb.ToString().TrimEnd();
+                _taskRegistry?.UpdateStatus(taskId, TaskStatus.Completed);
+                _taskRegistry?.SetOutput(taskId, result);
+                return result;
             }
 
+            _taskRegistry?.UpdateStatus(taskId, TaskStatus.Failed);
+            _taskRegistry?.SetOutput(taskId, "Unexpected response format");
             return "Error: Unexpected response format from image API.";
         }
         catch (HttpRequestException ex)
         {
-            return $"Error: Image generation request failed — {ex.Message}";
+            var errorMsg = $"Error: Image generation request failed — {ex.Message}";
+            _taskRegistry?.UpdateStatus(taskId, TaskStatus.Failed);
+            _taskRegistry?.SetOutput(taskId, errorMsg);
+            return errorMsg;
         }
         catch (TaskCanceledException)
         {
-            return "Error: Image generation request timed out.";
+            var errorMsg = "Error: Image generation request timed out.";
+            _taskRegistry?.UpdateStatus(taskId, TaskStatus.Failed);
+            _taskRegistry?.SetOutput(taskId, errorMsg);
+            return errorMsg;
         }
     }
 
