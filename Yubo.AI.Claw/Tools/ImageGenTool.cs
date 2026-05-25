@@ -7,9 +7,13 @@ namespace Yubo.AI.Claw;
 /// 图片生成工具（仅支持 SenseNova / 商汤）。
 /// 使用 OpenAI 兼容接口 POST /v1/images/generations。
 /// 每次生成注册为 Task，可通过 task_list 追踪。
+/// 内置并发限制（SemaphoreSlim），避免 API 过载导致超时。
 /// </summary>
 public sealed class ImageGenTool : IToolWithContext, IDisposable
 {
+    /// <summary>并发限制：最多同时 2 个请求发给 SenseNova API。</summary>
+    private static readonly SemaphoreSlim ConcurrencyLimiter = new(2, 2);
+
     private readonly ImageGenConfig _config;
     private readonly HttpClient _http;
     private readonly TaskRegistry? _taskRegistry;
@@ -73,6 +77,24 @@ public sealed class ImageGenTool : IToolWithContext, IDisposable
 
         var endpoint = "https://token.sensenova.cn/v1/images/generations";
 
+        // 并发控制：等待可用槽位，避免 SenseNova API 过载
+        if (ConcurrencyLimiter.CurrentCount == 0)
+            Console.WriteLine("[ImageGenTool] 并发已满，排队等待...");
+        await ConcurrencyLimiter.WaitAsync(ct);
+        try
+        {
+            return await SendImageRequestAsync(endpoint, apiKey, prompt, size, negativePrompt, taskId, taskState, ct);
+        }
+        finally
+        {
+            ConcurrencyLimiter.Release();
+        }
+    }
+
+    private async ValueTask<string> SendImageRequestAsync(
+        string endpoint, string apiKey, string prompt, string size, string? negativePrompt,
+        string taskId, AgentTaskState? taskState, CancellationToken ct)
+    {
         using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
         request.Headers.Add("Authorization", $"Bearer {apiKey}");
 
@@ -117,6 +139,10 @@ public sealed class ImageGenTool : IToolWithContext, IDisposable
                     sb.AppendLine($"Saved to: {localPath}");
                     if (taskState is not null)
                         taskState.Metadata["local_path"] = localPath;
+                }
+                else
+                {
+                    sb.AppendLine("Warning: Failed to save image locally. file_path not available for insert_media.");
                 }
 
                 var result = sb.ToString().TrimEnd();
@@ -193,9 +219,9 @@ public sealed class ImageGenTool : IToolWithContext, IDisposable
 
             return filePath;
         }
-        catch
+        catch (Exception ex)
         {
-            // 下载失败不影响主流程，只是没保存到本地
+            Console.WriteLine($"[ImageGenTool] 图片下载失败: {ex.Message}");
             return null;
         }
     }
