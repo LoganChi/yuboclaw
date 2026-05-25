@@ -311,14 +311,13 @@ public class GoalTests
         await createTool.ExecuteAsync(
             MakeJson(new { description = "Test" }), ctx, CancellationToken.None);
 
-        var updateTool = new UpdateGoalTool(store);
+        var updateTool = new UpdateGoalTool(store, new GoalConfig());
         var result = await updateTool.ExecuteAsync(
-            MakeJson(new { status = "complete", summary = "Done!" }), ctx, CancellationToken.None);
+            MakeJson(new { status = "complete", summary = "Done!", completion_evidence = "- Test passed" }), ctx, CancellationToken.None);
 
         var doc = JsonDocument.Parse(result);
         Assert.Equal("active", doc.RootElement.GetProperty("previousState").GetString());
         Assert.Equal("complete", doc.RootElement.GetProperty("newState").GetString());
-        Assert.Equal("Done!", doc.RootElement.GetProperty("summary").GetString());
     }
 
     [Fact]
@@ -330,9 +329,9 @@ public class GoalTests
         await createTool.ExecuteAsync(
             MakeJson(new { description = "Test" }), ctx, CancellationToken.None);
 
-        var updateTool = new UpdateGoalTool(store);
+        var updateTool = new UpdateGoalTool(store, new GoalConfig());
         var result = await updateTool.ExecuteAsync(
-            MakeJson(new { status = "blocked", summary = "Stuck" }), ctx, CancellationToken.None);
+            MakeJson(new { status = "blocked", blocked_reason = "Cannot proceed" }), ctx, CancellationToken.None);
 
         var doc = JsonDocument.Parse(result);
         Assert.Equal("blocked", doc.RootElement.GetProperty("newState").GetString());
@@ -342,10 +341,10 @@ public class GoalTests
     public async Task UpdateGoal_NoGoal_ReturnsError()
     {
         var store = new GoalStore(new InMemoryStore());
-        var tool = new UpdateGoalTool(store);
+        var tool = new UpdateGoalTool(store, new GoalConfig());
 
         var result = await tool.ExecuteAsync(
-            MakeJson(new { status = "complete" }), MakeContext(), CancellationToken.None);
+            MakeJson(new { status = "blocked", blocked_reason = "test" }), MakeContext(), CancellationToken.None);
         Assert.Contains("error", result.ToLower());
     }
 
@@ -358,7 +357,7 @@ public class GoalTests
         await createTool.ExecuteAsync(
             MakeJson(new { description = "Test" }), ctx, CancellationToken.None);
 
-        var updateTool = new UpdateGoalTool(store);
+        var updateTool = new UpdateGoalTool(store, new GoalConfig());
         var result = await updateTool.ExecuteAsync(
             MakeJson(new { status = "paused" }), ctx, CancellationToken.None);
         Assert.Contains("error", result.ToLower());

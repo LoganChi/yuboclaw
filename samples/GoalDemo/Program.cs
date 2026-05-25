@@ -79,7 +79,7 @@ var tools = new List<ITool>
     // Goal 工具（AI 通过 create_goal 进入 Goal 模式）
     new CreateGoalTool(goalStore, goalConfig),
     new GetGoalTool(goalStore),
-    new UpdateGoalTool(goalStore),
+    new UpdateGoalTool(goalStore, goalConfig),
 };
 
 // ── System Prompt ─────────────────────────────────────

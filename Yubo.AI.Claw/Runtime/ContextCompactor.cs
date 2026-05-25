@@ -43,7 +43,7 @@ public sealed class ContextCompactor
     /// 3. 构建新历史：摘要(user) + 保留的用户消息
     /// 4. 替换 session 历史
     /// </summary>
-    public async Task<CompactionResult> CompactAsync(Session session, CancellationToken ct)
+    public async Task<CompactionResult> CompactAsync(Session session, CancellationToken ct, Goal? goal = null)
     {
         var tokensBefore = session.LastKnownContextTokens;
         var history = session.History;
@@ -54,7 +54,7 @@ public sealed class ContextCompactor
         }
 
         // 1. 构造压缩 prompt + 历史，调用 LLM 生成摘要
-        var summary = await GenerateSummaryAsync(history, ct);
+        var summary = await GenerateSummaryAsync(history, goal, ct);
         if (summary == null)
         {
             return CompactionResult.Failed("摘要生成失败", tokensBefore);
@@ -65,7 +65,14 @@ public sealed class ContextCompactor
 
         // 3. 构建压缩后的新历史
         var newHistory = new List<ChatTurn>();
-        newHistory.Add(ChatTurn.User(CompactPrompt.RenderSummaryPrefix() + summary));
+        var prefix = CompactPrompt.RenderSummaryPrefix();
+        if (goal != null)
+        {
+            prefix += $"\n\n<goal_context>\n目标: {goal.Description}\n状态: {goal.State}\n" +
+                      $"进度: {goal.Summary ?? "无"}\nTurn: {goal.Budget.TurnCount}\n" +
+                      $"请务必保留此目标信息并继续执行。\n</goal_context>\n\n";
+        }
+        newHistory.Add(ChatTurn.User(prefix + summary));
         newHistory.AddRange(retainedUserMessages);
 
         // 4. 替换历史
@@ -84,13 +91,13 @@ public sealed class ContextCompactor
     /// <summary>
     /// 调用 LLM 生成历史摘要。带重试。
     /// </summary>
-    private async Task<string?> GenerateSummaryAsync(IReadOnlyList<ChatTurn> history, CancellationToken ct)
+    private async Task<string?> GenerateSummaryAsync(IReadOnlyList<ChatTurn> history, Goal? goal, CancellationToken ct)
     {
         for (var attempt = 0; attempt <= _policy.MaxRetries; attempt++)
         {
             try
             {
-                var messages = BuildCompactMessages(history);
+                var messages = BuildCompactMessages(history, goal);
                 var response = await _chatClient.GetResponseAsync(messages, cancellationToken: ct);
                 var summary = response.Messages.FirstOrDefault()?.Text;
                 if (!string.IsNullOrWhiteSpace(summary))
@@ -117,14 +124,23 @@ public sealed class ContextCompactor
     }
 
     /// <summary>
-    /// 构造用于生成摘要的消息列表。
+    /// 构造用于生成摘要的消息列表。如果有活跃 Goal，注入目标上下文。
     /// </summary>
-    private static List<ChatMessage> BuildCompactMessages(IReadOnlyList<ChatTurn> history)
+    private static List<ChatMessage> BuildCompactMessages(IReadOnlyList<ChatTurn> history, Goal? goal)
     {
         var messages = new List<ChatMessage>();
 
         // 压缩指令作为 system prompt
         messages.Add(new ChatMessage(ChatRole.System, CompactPrompt.RenderCompactPrompt()));
+
+        // 如果有活跃 Goal，注入目标上下文（确保压缩后目标不丢失）
+        if (goal != null)
+        {
+            messages.Add(new ChatMessage(ChatRole.User,
+                $"<goal_context>\n当前目标: {goal.Description}\n状态: {goal.State}\n" +
+                $"进度: {goal.Summary ?? "无"}\nTurn: {goal.Budget.TurnCount}\n" +
+                $"请在摘要中务必保留此目标信息，确保下一个 AI 无缝继续执行。\n</goal_context>"));
+        }
 
         // 完整历史
         foreach (var turn in history)

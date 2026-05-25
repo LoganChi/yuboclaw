@@ -1,3 +1,5 @@
+using Microsoft.Extensions.AI;
+
 namespace Yubo.AI.Claw;
 
 /// <summary>
@@ -15,12 +17,17 @@ public sealed class TurnEngine
     private readonly AgentRuntime _runtime;
     private readonly GoalStore _goalStore;
     private readonly GoalConfig _config;
+    private readonly CompactionPolicy? _compactionPolicy;
+    private readonly IChatClient? _chatClient;
 
-    public TurnEngine(AgentRuntime runtime, GoalStore goalStore, GoalConfig config)
+    public TurnEngine(AgentRuntime runtime, GoalStore goalStore, GoalConfig config,
+        CompactionPolicy? compactionPolicy = null, IChatClient? chatClient = null)
     {
         _runtime = runtime;
         _goalStore = goalStore;
         _config = config;
+        _compactionPolicy = compactionPolicy;
+        _chatClient = chatClient;
     }
 
     /// <summary>
@@ -40,6 +47,12 @@ public sealed class TurnEngine
 
         while (result == TurnResult.NeedsContinuation)
         {
+            // Turn 开始前：主动触发上下文压缩（带 Goal 上下文保留）
+            if (goal.Budget.TurnCount > 0 && ShouldCompact(session))
+            {
+                await CompactAsync(session, goal, ct);
+            }
+
             // 构建带 Goal 上下文的 system prompt suffix
             var goalPrompt = isFinalTurn
                 ? BudgetLimitPrompt.Render(goal)
@@ -71,7 +84,8 @@ public sealed class TurnEngine
             {
                 isFinalTurn = true;
                 result = TurnResult.NeedsContinuation;
-                message = "[系统指令] Token 预算即将耗尽，请立即收尾并调用 update_goal(status=complete)。";
+                // BudgetLimitPrompt 已通过 systemPromptSuffix 注入，message 只需简短触发
+                message = "请根据系统提示收尾当前工作。";
                 continue;
             }
 
@@ -100,6 +114,12 @@ public sealed class TurnEngine
 
         while (result == TurnResult.NeedsContinuation)
         {
+            // Turn 开始前：主动触发上下文压缩（带 Goal 上下文保留）
+            if (goal.Budget.TurnCount > 0 && ShouldCompact(session))
+            {
+                await CompactAsync(session, goal, ct);
+            }
+
             var goalPrompt = isFinalTurn
                 ? BudgetLimitPrompt.Render(goal)
                 : ContinuationPrompt.Render(goal);
@@ -132,7 +152,7 @@ public sealed class TurnEngine
             {
                 isFinalTurn = true;
                 result = TurnResult.NeedsContinuation;
-                message = "[系统指令] Token 预算即将耗尽，请立即收尾并调用 update_goal(status=complete)。";
+                message = "请根据系统提示收尾当前工作。";
                 continue;
             }
 
@@ -222,5 +242,24 @@ public sealed class TurnEngine
                 $"[Goal Max Turns Reached] 达到 Turn 上限。\n已执行 {turnCount} Turn，消耗 {consumedTokens} tokens。\n\n进度总结：{summary ?? "无"}\n\n最后响应：{lastResponse}",
             _ => lastResponse
         };
+    }
+
+    private bool ShouldCompact(Session session)
+    {
+        return _compactionPolicy?.Enabled == true &&
+               session.LastKnownContextTokens >= _compactionPolicy.TriggerTokenThreshold;
+    }
+
+    private async Task CompactAsync(Session session, Goal goal, CancellationToken ct)
+    {
+        if (_chatClient == null) return;
+        var compactor = new ContextCompactor(_chatClient, _compactionPolicy!);
+        var result = await compactor.CompactAsync(session, ct, goal);
+        if (result.Success)
+        {
+            Console.WriteLine(
+                $"[TurnEngine] 上下文压缩完成(Goal保留): {result.TokensBefore} → " +
+                $"{session.LastKnownContextTokens} tokens");
+        }
     }
 }

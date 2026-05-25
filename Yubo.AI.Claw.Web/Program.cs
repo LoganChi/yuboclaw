@@ -60,7 +60,7 @@ var tools = new List<ITool>
     // Goal 工具
     new CreateGoalTool(goalStore, goalConfig),
     new GetGoalTool(goalStore),
-    new UpdateGoalTool(goalStore),
+    new UpdateGoalTool(goalStore, goalConfig),
 };
 
 if (toolingConfig.AllowShell)
@@ -121,7 +121,7 @@ var runtime = new AgentRuntime(chatClient, tools, enrichedPrompt, [progressHook]
     maxHistoryTurns: 30, maxIterations: 30, compactionPolicy: compactionPolicy);
 
 // ── TurnEngine（Goal 模式） ──────────────────────────────
-var turnEngine = new TurnEngine(runtime, goalStore, goalConfig);
+var turnEngine = new TurnEngine(runtime, goalStore, goalConfig, compactionPolicy, chatClient);
 
 // ── Session 存储 ────────────────────────────────────────
 var sessions = new ConcurrentDictionary<string, Session>();

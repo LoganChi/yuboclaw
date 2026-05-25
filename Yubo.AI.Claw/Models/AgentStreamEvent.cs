@@ -16,4 +16,5 @@ public readonly record struct AgentStreamEvent
     public static AgentStreamEvent LimitReached(string reason) => new() { Type = "limit_reached", Text = reason };
     public static AgentStreamEvent GoalTurnCompleted(string goalState, int turnCount) => new() { Type = "goal_turn_completed", Text = goalState, ResultStatus = turnCount.ToString() };
     public static AgentStreamEvent CompactionCompleted(int tokensBefore, int tokensAfter) => new() { Type = "compaction_completed", Text = $"{tokensBefore}→{tokensAfter}" };
+    public static AgentStreamEvent ProgressReport(string done, string status, string next) => new() { Type = "progress_report", Text = $"Done: {done}\nStatus: {status}\nNext: {next}" };
 }
