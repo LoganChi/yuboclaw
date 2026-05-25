@@ -10,6 +10,7 @@ public sealed class GetGoalTool : IToolWithContext
     public GetGoalTool(GoalStore store) => _store = store;
 
     public string Name => "get_goal";
+    public ToolExposure Exposure => ToolExposure.OnDemand;
     public string Description =>
         "Get the current goal status, progress, and budget consumption.";
 

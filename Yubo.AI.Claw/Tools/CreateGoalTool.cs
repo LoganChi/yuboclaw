@@ -18,6 +18,7 @@ public sealed class CreateGoalTool : IToolWithContext
     }
 
     public string Name => "create_goal";
+    public ToolExposure Exposure => ToolExposure.OnDemand;
     public string Description =>
         "Create a long-running goal that activates Goal mode. " +
         "The AI will automatically continue working across turns until the goal is complete. " +

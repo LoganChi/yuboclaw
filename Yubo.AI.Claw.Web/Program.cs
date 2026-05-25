@@ -118,7 +118,8 @@ var compactionPolicy = new CompactionPolicy
     Enabled = !bool.TryParse(config["Compaction:Enabled"], out var ce) || ce,
 };
 var runtime = new AgentRuntime(chatClient, tools, enrichedPrompt, [progressHook],
-    maxHistoryTurns: 30, maxIterations: 30, compactionPolicy: compactionPolicy);
+    maxHistoryTurns: 30, maxIterations: 30, compactionPolicy: compactionPolicy,
+    maxExposure: ToolExposure.OnDemand);
 
 // ── TurnEngine（Goal 模式） ──────────────────────────────
 var turnEngine = new TurnEngine(runtime, goalStore, goalConfig, compactionPolicy, chatClient);
@@ -426,12 +427,12 @@ file sealed class ConsoleProgressHook : IToolHook
     private int _step;
     public string Name => "console_progress";
 
-    public ValueTask<bool> BeforeExecuteAsync(string toolName, string arguments, CancellationToken ct)
+    public ValueTask<HookResult> BeforeExecuteAsync(string toolName, string arguments, CancellationToken ct)
     {
         _step++;
         var shortArgs = arguments.Length > 120 ? arguments[..120] + "..." : arguments;
         Console.WriteLine($"  [步骤 {_step}] 调用: {toolName}  {shortArgs}");
-        return new(true);
+        return new(HookResult.Allow());
     }
 
     public ValueTask AfterExecuteAsync(string toolName, string arguments, string result, TimeSpan duration, bool failed, CancellationToken ct)

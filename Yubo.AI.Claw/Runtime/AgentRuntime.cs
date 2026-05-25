@@ -47,10 +47,13 @@ public sealed class AgentRuntime : IAgentRuntime
         int? maxTotalTokens = null,
         CircuitBreaker? circuitBreaker = null,
         int? maxIterations = null,
-        CompactionPolicy? compactionPolicy = null)
+        CompactionPolicy? compactionPolicy = null,
+        ToolExposure maxExposure = ToolExposure.Direct)
     {
         _chatClient = chatClient;
-        _tools = tools.ToDictionary(t => t.Name);
+        // 按 Exposure 过滤：只注册可见的工具
+        var visibleTools = tools.Where(t => t.Exposure <= maxExposure).ToList();
+        _tools = visibleTools.ToDictionary(t => t.Name);
         _hooks = hooks;
         _governanceService = governanceService;
         _systemPrompt = string.IsNullOrWhiteSpace(systemPrompt) ? null : systemPrompt;
@@ -60,11 +63,11 @@ public sealed class AgentRuntime : IAgentRuntime
         _circuitBreaker = circuitBreaker;
         _compactionPolicy = compactionPolicy;
 
-        if (tools.Count > 0)
+        if (visibleTools.Count > 0)
         {
             _chatOptions = new ChatOptions();
             _chatOptions.Tools ??= [];
-            foreach (var tool in tools)
+            foreach (var tool in visibleTools)
             {
                 _chatOptions.Tools.Add(new ToolWrapper(tool));
             }
@@ -437,7 +440,8 @@ public sealed class AgentRuntime : IAgentRuntime
 
         foreach (var hook in _hooks)
         {
-            if (!await hook.BeforeExecuteAsync(toolCall.Name, argumentsJson, ct))
+            var hookResult = await hook.BeforeExecuteAsync(toolCall.Name, argumentsJson, ct);
+            if (!hookResult.Allowed)
             {
                 var blockedResult = $"Tool execution blocked by hook '{hook.Name}'.";
                 await RunAfterHooksAsync(toolCall.Name, argumentsJson, blockedResult, TimeSpan.Zero, failed: true, ct);
@@ -447,6 +451,10 @@ public sealed class AgentRuntime : IAgentRuntime
                     CreateExecutionResult(false, null, "hook_blocked", blockedResult, TimeSpan.Zero),
                     ct);
                 return blockedResult;
+            }
+            if (hookResult.ModifiedArguments != null)
+            {
+                argumentsJson = hookResult.ModifiedArguments;
             }
         }
 

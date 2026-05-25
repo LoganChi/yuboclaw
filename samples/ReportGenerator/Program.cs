@@ -168,12 +168,12 @@ file sealed class ProgressHook : IToolHook
 
     public string Name => "progress";
 
-    public ValueTask<bool> BeforeExecuteAsync(string toolName, string arguments, CancellationToken ct)
+    public ValueTask<HookResult> BeforeExecuteAsync(string toolName, string arguments, CancellationToken ct)
     {
         _step++;
         var shortArgs = arguments.Length > 120 ? arguments[..120] + "..." : arguments;
         Console.WriteLine($"[步骤 {_step}] 调用: {toolName}  {shortArgs}");
-        return new(true);
+        return new(HookResult.Allow());
     }
 
     public ValueTask AfterExecuteAsync(string toolName, string arguments, string result, TimeSpan duration, bool failed, CancellationToken ct)

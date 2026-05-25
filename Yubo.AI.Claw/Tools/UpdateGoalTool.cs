@@ -20,6 +20,7 @@ public sealed class UpdateGoalTool : IToolWithContext
     }
 
     public string Name => "update_goal";
+    public ToolExposure Exposure => ToolExposure.OnDemand;
     public string Description =>
         "Update the goal status. Use 'complete' when the goal is fully accomplished — " +
         "you MUST provide completion_evidence listing specific files, test results, or command outputs. " +

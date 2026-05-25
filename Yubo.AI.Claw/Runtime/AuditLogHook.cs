@@ -14,9 +14,9 @@ public sealed class AuditLogHook : IToolHook
 
     public string Name => "audit_log";
 
-    public ValueTask<bool> BeforeExecuteAsync(string toolName, string arguments, CancellationToken ct)
+    public ValueTask<HookResult> BeforeExecuteAsync(string toolName, string arguments, CancellationToken ct)
     {
-        return new(true); // 总是放行
+        return new(HookResult.Allow());
     }
 
     public ValueTask AfterExecuteAsync(

@@ -85,10 +85,10 @@ public abstract class IntegrationTestBase
         public List<(string ToolName, string Arguments)> BeforeCalls { get; } = [];
         public List<(string ToolName, string Arguments, string Result, TimeSpan Duration, bool Failed)> AfterCalls { get; } = [];
 
-        public ValueTask<bool> BeforeExecuteAsync(string toolName, string arguments, CancellationToken ct)
+        public ValueTask<HookResult> BeforeExecuteAsync(string toolName, string arguments, CancellationToken ct)
         {
             BeforeCalls.Add((toolName, arguments));
-            return new(_beforeResult);
+            return new(_beforeResult ? HookResult.Allow() : HookResult.Deny());
         }
 
         public ValueTask AfterExecuteAsync(string toolName, string arguments, string result,

@@ -92,7 +92,7 @@ if (toolingConfig.AllowedWriteRoots is { Length: > 0 })
 IToolHook progressHook = new GoalDemoProgressHook();
 
 // ── AgentRuntime ──────────────────────────────────────
-var runtime = new AgentRuntime(chatClient, tools, systemPrompt, [progressHook], maxHistoryTurns: 30, maxIterations: 20);
+var runtime = new AgentRuntime(chatClient, tools, systemPrompt, [progressHook], maxHistoryTurns: 30, maxIterations: 20, maxExposure: ToolExposure.OnDemand);
 
 // ── Session ───────────────────────────────────────────
 var sessionId = $"demo-{DateTime.Now:yyyyMMdd-HHmmss}";
@@ -238,14 +238,14 @@ file sealed class GoalDemoProgressHook : IToolHook
 
     public string Name => "goal_demo_progress";
 
-    public ValueTask<bool> BeforeExecuteAsync(string toolName, string arguments, CancellationToken ct)
+    public ValueTask<HookResult> BeforeExecuteAsync(string toolName, string arguments, CancellationToken ct)
     {
         _step++;
         var shortArgs = arguments.Length > 100 ? arguments[..100] + "..." : arguments;
         Console.ForegroundColor = ConsoleColor.DarkGray;
         Console.WriteLine($"    [步骤 {_step}] {toolName}  {shortArgs}");
         Console.ResetColor();
-        return new(true);
+        return new(HookResult.Allow());
     }
 
     public ValueTask AfterExecuteAsync(string toolName, string arguments, string result, TimeSpan duration, bool failed, CancellationToken ct)
