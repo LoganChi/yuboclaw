@@ -66,13 +66,19 @@ var toolingConfig = new ToolingConfig
 {
     AllowedReadRoots = ["*"],
     AllowedWriteRoots = ["*"],
-    AllowShell = false,
+    AllowShell = true,
     WebFetchTimeoutSeconds = 30
 };
+
+var searchApiKey = config["WebSearch:ApiKey"]
+    ?? Environment.GetEnvironmentVariable("TAVILY_API_KEY")
+    ?? "";
 
 var tools = new List<ITool>
 {
     new FileReadTool(toolingConfig),
+    new WebFetchTool(toolingConfig),
+    new ShellTool(toolingConfig),
     new MemoryNoteTool(memoryStore),
     new MemorySearchTool(memoryStore),
     new MemoryGetTool(memoryStore),
@@ -81,6 +87,16 @@ var tools = new List<ITool>
     new GetGoalTool(goalStore),
     new UpdateGoalTool(goalStore, goalConfig),
 };
+
+if (!string.IsNullOrEmpty(searchApiKey))
+{
+    tools.Add(new WebSearchTool(new WebSearchConfig
+    {
+        Provider = config["WebSearch:Provider"] ?? "tavily",
+        ApiKey = searchApiKey,
+        MaxResults = 5
+    }));
+}
 
 // ── System Prompt ─────────────────────────────────────
 var systemPrompt = "你是一个有用的AI助手，能够使用工具完成复杂任务。";
@@ -104,6 +120,26 @@ Console.WriteLine(new string('─', 50));
 
 var cts = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
+
+// ESC 键退出
+_ = Task.Run(async () =>
+{
+    while (!cts.Token.IsCancellationRequested)
+    {
+        try
+        {
+            if (Console.KeyAvailable && Console.ReadKey(true).Key == ConsoleKey.Escape)
+            {
+                Console.WriteLine();
+                Console.WriteLine("[ESC 退出]");
+                cts.Cancel();
+                return;
+            }
+            await Task.Delay(200, cts.Token);
+        }
+        catch (OperationCanceledException) { return; }
+    }
+});
 
 try
 {
@@ -133,7 +169,7 @@ try
         Console.WriteLine($"Token 预算: {goal.Budget.TotalBudgetTokens?.ToString() ?? "无限制"}");
         Console.WriteLine($"Turn 上限:  {goalConfig.MaxTurns}");
         Console.WriteLine();
-        Console.WriteLine("TurnEngine 启动，开始自动续期...");
+        Console.WriteLine("TurnEngine 启动，开始自动续期...（按 ESC 随时退出）");
         Console.WriteLine(new string('─', 50));
 
         // 使用流式版本，实时输出

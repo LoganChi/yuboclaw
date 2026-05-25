@@ -44,6 +44,7 @@ public sealed class TurnEngine
         var message = userMessage;
         var isFinalTurn = false;
         var response = string.Empty;
+        var toolCallCounts = new Dictionary<string, int>();
 
         while (result == TurnResult.NeedsContinuation)
         {
@@ -62,9 +63,13 @@ public sealed class TurnEngine
             var inputBefore = session.TotalInputTokens;
             var outputBefore = session.TotalOutputTokens;
 
+            // 每个 Turn 重置单工具计数
+            toolCallCounts.Clear();
+
             response = await _runtime.RunAsync(
                 session, message, ct, approvalCallback,
-                systemPromptSuffix: goalPrompt);
+                systemPromptSuffix: goalPrompt,
+                toolGuard: CreateGuard(goal, toolCallCounts));
 
             // 记录 Token 消耗
             var deltaTokens = (session.TotalInputTokens - inputBefore)
@@ -84,7 +89,6 @@ public sealed class TurnEngine
             {
                 isFinalTurn = true;
                 result = TurnResult.NeedsContinuation;
-                // BudgetLimitPrompt 已通过 systemPromptSuffix 注入，message 只需简短触发
                 message = "请根据系统提示收尾当前工作。";
                 continue;
             }
@@ -111,6 +115,7 @@ public sealed class TurnEngine
         var result = TurnResult.NeedsContinuation;
         var message = userMessage;
         var isFinalTurn = false;
+        var toolCallCounts = new Dictionary<string, int>();
 
         while (result == TurnResult.NeedsContinuation)
         {
@@ -127,10 +132,14 @@ public sealed class TurnEngine
             var inputBefore = session.TotalInputTokens;
             var outputBefore = session.TotalOutputTokens;
 
+            // 每个 Turn 重置单工具计数
+            toolCallCounts.Clear();
+
             string? limitReason = null;
             await foreach (var evt in _runtime.RunStreamingAsync(
                 session, message, ct, approvalCallback,
-                systemPromptSuffix: goalPrompt))
+                systemPromptSuffix: goalPrompt,
+                toolGuard: CreateGuard(goal, toolCallCounts)))
             {
                 yield return evt;
                 if (evt.Type == "limit_reached")
@@ -184,13 +193,36 @@ public sealed class TurnEngine
             if (goal.State == GoalState.Paused)
                 return TurnResult.Completed;
 
-            // 预算耗尽
+            // 预算耗尽（每次工具调用后已由 Guard 实时检查，此处为安全网）
             if (goal.Budget.IsBudgetExceeded || goal.Budget.IsWallClockExceeded)
                 return TurnResult.BudgetExceeded;
 
             // Turn 上限
             if (goal.Budget.TurnCount >= _config.MaxTurns)
                 return TurnResult.MaxTurnsReached;
+
+            // 全局工具调用上限（安全网，正常由 Guard 拦截）
+            if (_config.MaxTotalToolCalls > 0 && goal.Budget.TotalToolCalls >= _config.MaxTotalToolCalls)
+            {
+                goal.State = GoalState.BudgetLimited;
+                goal.Summary ??= $"累计工具调用 {goal.Budget.TotalToolCalls} 次达到上限";
+                return TurnResult.BudgetExceeded;
+            }
+
+            // Guard 终止（预算/限流在工具调用中间触发）
+            if (response == "[guard terminated]" || response == "guard_terminated")
+            {
+                goal.State = GoalState.BudgetLimited;
+                goal.Summary ??= $"工具调用被守卫终止，累计 {goal.Budget.TotalToolCalls} 次，消耗 {goal.Budget.ConsumedTokens} tokens";
+                return TurnResult.BudgetExceeded;
+            }
+
+            // 重复检测：相同工具+参数连续调用
+            if (response.StartsWith("[repetition_detected:") || response.StartsWith("repetition_detected:"))
+            {
+                var toolName = response.Split(' ').Last().TrimEnd(']');
+                return CheckBlocked(goal, $"repetition:{toolName}");
+            }
 
             // 阻塞检测：AI 返回了错误字符串
             if (response == "[max iterations exceeded]" || response == "[token budget exceeded]")
@@ -204,6 +236,39 @@ public sealed class TurnEngine
 
         // Goal 仍 Active，需要继续
         return TurnResult.NeedsContinuation;
+    }
+
+    /// <summary>
+    /// 创建工具调用守卫回调。每次工具调用后检查：
+    /// 1. Goal Token 预算是否耗尽
+    /// 2. 全局工具调用次数是否超限
+    /// 3. 单工具调用次数是否超限
+    /// </summary>
+    private ToolGuardCallback CreateGuard(Goal goal, Dictionary<string, int> toolCallCounts)
+    {
+        return (toolName, arguments, ct) =>
+        {
+            lock (goal)
+            {
+                goal.Budget.TotalToolCalls++;
+
+                // 预算检查
+                if (goal.Budget.IsBudgetExceeded || goal.Budget.IsWallClockExceeded)
+                    return new ValueTask<bool>(false);
+
+                // 全局工具调用上限
+                if (_config.MaxTotalToolCalls > 0 && goal.Budget.TotalToolCalls >= _config.MaxTotalToolCalls)
+                    return new ValueTask<bool>(false);
+
+                // 单工具调用上限
+                var count = toolCallCounts.GetValueOrDefault(toolName, 0) + 1;
+                toolCallCounts[toolName] = count;
+                if (count >= _config.PerToolCallLimit)
+                    return new ValueTask<bool>(false);
+            }
+
+            return new ValueTask<bool>(true);
+        };
     }
 
     /// <summary>

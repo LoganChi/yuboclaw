@@ -86,7 +86,8 @@ public sealed class AgentRuntime : IAgentRuntime
         CancellationToken ct,
         ToolApprovalCallback? approvalCallback = null,
         string? systemPromptSuffix = null,
-        int? maxIterations = null)
+        int? maxIterations = null,
+        ToolGuardCallback? toolGuard = null)
     {
         session.AddHistory(ChatTurn.User(userMessage));
         TrimHistoryIfNeeded(session);
@@ -97,6 +98,8 @@ public sealed class AgentRuntime : IAgentRuntime
         var messages = BuildMessages(session, effectivePrompt);
 
         var iterations = maxIterations ?? _maxIterations;
+        var recentToolSignatures = new Queue<string>(3);
+
         for (var i = 0; i < iterations; i++)
         {
             // 上下文压缩检查：活跃 token 超过阈值时自动压缩
@@ -130,8 +133,30 @@ public sealed class AgentRuntime : IAgentRuntime
 
             messages.Add(assistantMessage);
 
+            // 执行前预检：Guard 快速过滤预算/限流（并行模式下无法中途拦截，至少提前拦截）
+            if (toolGuard != null)
+            {
+                foreach (var tc in toolCalls)
+                {
+                    var preArgs = tc.Arguments != null ? JsonSerializer.Serialize(tc.Arguments) : "{}";
+                    if (!await toolGuard(tc.Name!, preArgs, ct))
+                        return "[guard terminated]";
+                }
+            }
+
             var toolResults = await ExecuteToolCallsAsync(session, toolCalls, approvalCallback, ct);
             messages.Add(new ChatMessage(ChatRole.Tool, toolResults));
+
+            // 执行后：重复检测
+            foreach (var tc in toolCalls)
+            {
+                var args = tc.Arguments != null ? JsonSerializer.Serialize(tc.Arguments) : "{}";
+                var sig = $"{tc.Name}:{(args.Length > 100 ? args[..100] : args)}";
+                recentToolSignatures.Enqueue(sig);
+                while (recentToolSignatures.Count > 3) recentToolSignatures.Dequeue();
+                if (recentToolSignatures.Count >= 3 && recentToolSignatures.Distinct().Count() == 1)
+                    return $"[repetition_detected: {tc.Name}]";
+            }
         }
 
         return "[max iterations exceeded]";
@@ -143,7 +168,8 @@ public sealed class AgentRuntime : IAgentRuntime
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct,
         ToolApprovalCallback? approvalCallback = null,
         string? systemPromptSuffix = null,
-        int? maxIterations = null)
+        int? maxIterations = null,
+        ToolGuardCallback? toolGuard = null)
     {
         session.AddHistory(ChatTurn.User(userMessage));
         TrimHistoryIfNeeded(session);
@@ -154,6 +180,8 @@ public sealed class AgentRuntime : IAgentRuntime
         var messages = BuildMessages(session, effectivePrompt);
 
         var iterations = maxIterations ?? _maxIterations;
+        var recentToolSignatures = new Queue<string>(3);
+
         for (var i = 0; i < iterations; i++)
         {
             // 上下文压缩检查：活跃 token 超过阈值时自动压缩
@@ -231,6 +259,23 @@ public sealed class AgentRuntime : IAgentRuntime
                     var result = await ExecuteToolAsync(session, toolCall, approvalCallback, ct);
                     toolResults.Add(new FunctionResultContent(toolCall.CallId, result));
                     yield return AgentStreamEvent.ToolCompleted(toolCall.Name, "success");
+                }
+
+                // 工具调用后：Guard 检查（预算/限流）
+                if (toolGuard != null && !await toolGuard(toolCall.Name!, argumentsJson, ct))
+                {
+                    yield return AgentStreamEvent.LimitReached("guard_terminated");
+                    yield break;
+                }
+
+                // 重复检测：相同 tool+args 连续 3 次 → 死循环
+                var sig = $"{toolCall.Name}:{(argumentsJson.Length > 100 ? argumentsJson[..100] : argumentsJson)}";
+                recentToolSignatures.Enqueue(sig);
+                while (recentToolSignatures.Count > 3) recentToolSignatures.Dequeue();
+                if (recentToolSignatures.Count >= 3 && recentToolSignatures.Distinct().Count() == 1)
+                {
+                    yield return AgentStreamEvent.LimitReached($"repetition_detected: {toolCall.Name}");
+                    yield break;
                 }
             }
 

@@ -21,6 +21,9 @@ public sealed class GoalBudget
     public bool IsWallClockExceeded =>
         WallClockLimit.HasValue && DateTimeOffset.UtcNow - StartedAt > WallClockLimit.Value;
 
+    /// <summary>累计工具调用总次数（跨所有 Turn），用于死循环防控。</summary>
+    public int TotalToolCalls { get; set; }
+
     public void RecordTurn(int deltaTokens)
     {
         ConsumedTokens += deltaTokens;

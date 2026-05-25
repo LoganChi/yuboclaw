@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace Yubo.AI.Claw;
 
 /// <summary>
-/// 读取本地文件内容。支持行数限制和路径白名单安全校验。
+/// 读取本地文件内容。支持偏移、行数限制和路径白名单安全校验。
 /// </summary>
 public sealed class FileReadTool : ITool
 {
@@ -13,14 +13,16 @@ public sealed class FileReadTool : ITool
     public FileReadTool(ToolingConfig config) => _config = config;
 
     public string Name => "read_file";
-    public string Description => "Read the contents of a file from the local filesystem.";
+    public string Description => "Read the contents of a file from the local filesystem. Supports offset for reading from a specific line.";
     public string ParameterSchema =>
-        """{"type":"object","properties":{"path":{"type":"string","description":"File path to read"},"max_lines":{"type":"integer","description":"Maximum lines to return (default 200)"}},"required":["path"]}""";
+        """{"type":"object","properties":{"path":{"type":"string","description":"File path to read"},"offset":{"type":"integer","description":"Line number to start reading from (1-based, default 1)"},"max_lines":{"type":"integer","description":"Maximum lines to return (default 200)"}},"required":["path"]}""";
 
     public async ValueTask<string> ExecuteAsync(string argumentsJson, CancellationToken ct)
     {
         using var doc = JsonDocument.Parse(argumentsJson);
         var path = doc.RootElement.GetProperty("path").GetString()!;
+        var offset = doc.RootElement.TryGetProperty("offset", out var off) ? off.GetInt32() : 1;
+        offset = Math.Max(offset, 1);
         var maxLines = doc.RootElement.TryGetProperty("max_lines", out var ml) ? ml.GetInt32() : 200;
         maxLines = Math.Clamp(maxLines, 1, 5000);
 
@@ -30,31 +32,23 @@ public sealed class FileReadTool : ITool
         if (!File.Exists(path))
             return $"Error: File not found: {path}";
 
-        await using var stream = new FileStream(path, new FileStreamOptions
-        {
-            Mode = FileMode.Open,
-            Access = FileAccess.Read,
-            Share = FileShare.Read,
-            Options = FileOptions.Asynchronous | FileOptions.SequentialScan
-        });
+        var lines = await File.ReadAllLinesAsync(path, ct);
+        var totalLines = lines.Length;
 
-        using var reader = new StreamReader(stream);
+        if (offset > totalLines)
+            return $"Error: offset {offset} exceeds total lines ({totalLines})";
+
+        var end = Math.Min(offset - 1 + maxLines, totalLines);
+        var slice = lines[(offset - 1)..end];
+
         var sb = new StringBuilder(4096);
-        var read = 0;
-        while (read < maxLines)
-        {
-            var line = await reader.ReadLineAsync(ct);
-            if (line is null) break;
-            if (read > 0) sb.Append('\n');
-            sb.Append(line);
-            read++;
-        }
+        sb.Append($"[file: {path}, lines {offset}-{end} of {totalLines}]\n");
+        sb.Append(string.Join('\n', slice));
 
-        if (read >= maxLines)
+        if (end < totalLines)
         {
-            var extra = await reader.ReadLineAsync(ct);
-            if (extra is not null)
-                sb.Append("\n[truncated: more lines]");
+            var remaining = totalLines - end;
+            sb.Append($"\n[truncated: {remaining} more lines, use offset={end + 1} to continue]");
         }
 
         return sb.ToString();
