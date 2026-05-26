@@ -148,14 +148,15 @@ public sealed class AgentRuntime : IAgentRuntime
             var toolResults = await ExecuteToolCallsAsync(session, toolCalls, approvalCallback, ct);
             messages.Add(new ChatMessage(ChatRole.Tool, toolResults));
 
-            // 执行后：重复检测
+            // 执行后：重复检测（image_gen 等重试类工具放宽到 5 次）
             foreach (var tc in toolCalls)
             {
                 var args = tc.Arguments != null ? JsonSerializer.Serialize(tc.Arguments) : "{}";
                 var sig = $"{tc.Name}:{(args.Length > 100 ? args[..100] : args)}";
                 recentToolSignatures.Enqueue(sig);
-                while (recentToolSignatures.Count > 3) recentToolSignatures.Dequeue();
-                if (recentToolSignatures.Count >= 3 && recentToolSignatures.Distinct().Count() == 1)
+                var threshold = tc.Name == "image_gen" ? 5 : 3;
+                while (recentToolSignatures.Count > threshold) recentToolSignatures.Dequeue();
+                if (recentToolSignatures.Count >= threshold && recentToolSignatures.Distinct().Count() == 1)
                     return $"[repetition_detected: {tc.Name}]";
             }
         }
@@ -280,11 +281,12 @@ public sealed class AgentRuntime : IAgentRuntime
                     yield break;
                 }
 
-                // 重复检测：相同 tool+args 连续 3 次 → 死循环
+                // 重复检测：相同 tool+args 连续触发 → 死循环（image_gen 放宽到 5 次）
                 var sig = $"{toolCall.Name}:{(argumentsJson.Length > 100 ? argumentsJson[..100] : argumentsJson)}";
                 recentToolSignatures.Enqueue(sig);
-                while (recentToolSignatures.Count > 3) recentToolSignatures.Dequeue();
-                if (recentToolSignatures.Count >= 3 && recentToolSignatures.Distinct().Count() == 1)
+                var threshold = toolCall.Name == "image_gen" ? 5 : 3;
+                while (recentToolSignatures.Count > threshold) recentToolSignatures.Dequeue();
+                if (recentToolSignatures.Count >= threshold && recentToolSignatures.Distinct().Count() == 1)
                 {
                     yield return AgentStreamEvent.LimitReached($"repetition_detected: {toolCall.Name}");
                     yield break;

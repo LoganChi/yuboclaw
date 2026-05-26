@@ -101,9 +101,21 @@ public sealed class ImageGenTool : IToolWithContext, IDisposable
         var bodyJson = BuildRequestBody(prompt, size, negativePrompt);
         request.Content = new StringContent(bodyJson, Encoding.UTF8, "application/json");
 
+        var promptPreview = prompt.Length > 80 ? prompt[..80] + "..." : prompt;
+        Console.WriteLine($"[ImageGenTool] ┌ 开始生成图片");
+        Console.WriteLine($"[ImageGenTool] │ Prompt: {promptPreview}");
+        Console.WriteLine($"[ImageGenTool] │ Size: {size}, Negative: {negativePrompt ?? "(none)"}");
+
+        var totalSw = System.Diagnostics.Stopwatch.StartNew();
+
         try
         {
+            // 阶段1：调用 SenseNova API
+            var apiSw = System.Diagnostics.Stopwatch.StartNew();
+            Console.WriteLine($"[ImageGenTool] │ [1/3] 调用 SenseNova API...");
             using var response = await _http.SendAsync(request, ct);
+            var apiMs = apiSw.ElapsedMilliseconds;
+            Console.WriteLine($"[ImageGenTool] │ [1/3] API 响应: HTTP {(int)response.StatusCode} ({apiMs}ms)");
 
             if (!response.IsSuccessStatusCode)
             {
@@ -111,9 +123,12 @@ public sealed class ImageGenTool : IToolWithContext, IDisposable
                 var errorMsg = $"Error: Image generation failed (HTTP {(int)response.StatusCode}): {Truncate(errorBody, 500)}";
                 _taskRegistry?.UpdateStatus(taskId, TaskStatus.Failed);
                 _taskRegistry?.SetOutput(taskId, errorMsg);
+                Console.WriteLine($"[ImageGenTool] └ 失败: HTTP {(int)response.StatusCode}");
                 return errorMsg;
             }
 
+            // 阶段2：解析响应
+            var parseSw = System.Diagnostics.Stopwatch.StartNew();
             using var doc = await JsonDocument.ParseAsync(
                 await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
 
@@ -126,11 +141,17 @@ public sealed class ImageGenTool : IToolWithContext, IDisposable
                 {
                     _taskRegistry?.UpdateStatus(taskId, TaskStatus.Failed);
                     _taskRegistry?.SetOutput(taskId, "No URL returned");
+                    Console.WriteLine($"[ImageGenTool] └ 失败: API 未返回图片 URL");
                     return "Image generated but no URL returned.";
                 }
 
-                // 下载图片到本地
+                Console.WriteLine($"[ImageGenTool] │ [2/3] 解析响应成功，获得图片 URL ({parseSw.ElapsedMilliseconds}ms)");
+
+                // 阶段3：下载图片到本地
+                var dlSw = System.Diagnostics.Stopwatch.StartNew();
+                Console.WriteLine($"[ImageGenTool] │ [3/3] 下载图片到本地...");
                 var localPath = await DownloadImageAsync(imageUrl, ct);
+                var dlMs = dlSw.ElapsedMilliseconds;
 
                 var sb = new StringBuilder();
                 sb.AppendLine($"Image URL: {imageUrl}");
@@ -139,20 +160,26 @@ public sealed class ImageGenTool : IToolWithContext, IDisposable
                     sb.AppendLine($"Saved to: {localPath}");
                     if (taskState is not null)
                         taskState.Metadata["local_path"] = localPath;
+                    Console.WriteLine($"[ImageGenTool] │ [3/3] 下载成功: {localPath} ({dlMs}ms)");
                 }
                 else
                 {
                     sb.AppendLine("Warning: Failed to save image locally. file_path not available for insert_media.");
+                    Console.WriteLine($"[ImageGenTool] │ [3/3] 下载失败，仅保留 URL ({dlMs}ms)");
                 }
 
                 var result = sb.ToString().TrimEnd();
                 _taskRegistry?.UpdateStatus(taskId, TaskStatus.Completed);
                 _taskRegistry?.SetOutput(taskId, result);
+
+                var totalMs = totalSw.ElapsedMilliseconds;
+                Console.WriteLine($"[ImageGenTool] └ 完成！总计 {totalMs}ms (API={apiMs}ms + 解析={parseSw.ElapsedMilliseconds}ms + 下载={dlMs}ms)");
                 return result;
             }
 
             _taskRegistry?.UpdateStatus(taskId, TaskStatus.Failed);
             _taskRegistry?.SetOutput(taskId, "Unexpected response format");
+            Console.WriteLine($"[ImageGenTool] └ 失败: 响应格式异常");
             return "Error: Unexpected response format from image API.";
         }
         catch (HttpRequestException ex)
@@ -160,14 +187,14 @@ public sealed class ImageGenTool : IToolWithContext, IDisposable
             var errorMsg = $"Error: Image generation request failed — {ex.Message}";
             _taskRegistry?.UpdateStatus(taskId, TaskStatus.Failed);
             _taskRegistry?.SetOutput(taskId, errorMsg);
+            Console.WriteLine($"[ImageGenTool] └ HTTP 异常: {ex.Message} ({totalSw.ElapsedMilliseconds}ms)");
             return errorMsg;
         }
         catch (TaskCanceledException)
         {
-            var errorMsg = "Error: Image generation request timed out.";
-            _taskRegistry?.UpdateStatus(taskId, TaskStatus.Failed);
-            _taskRegistry?.SetOutput(taskId, errorMsg);
-            return errorMsg;
+            // 超时降级：返回提示而非 Error，让 AI 跳过此图继续流程
+            Console.WriteLine("[ImageGenTool] 请求超时，降级跳过");
+            return "Image generation timed out. Skip this image and continue with remaining work.";
         }
     }
 

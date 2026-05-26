@@ -191,7 +191,24 @@ if (feishuChannel is not null)
                 var session = sessions.GetOrAdd(sessionId, id => new Session("feishu", id));
                 Console.WriteLine($"[FeishuWebhook] 开始处理: ChatId={chatId}, Text={text}");
 
-                var reply = await RunWithAutoContinueAsync(session, text);
+                // 续传：用户说"继续"时，注入续传提示
+                var effectiveText = text;
+                if (IsContinueRequest(text))
+                {
+                    effectiveText = "用户要求继续。之前的报告生成流程因超时被中断。请查看已完成的步骤结果，从中断处继续完成报告（创建文档+插入已有的图片）。不要重新搜索或生成已完成的图片。";
+                    Console.WriteLine($"[FeishuWebhook] 检测到续传请求，注入续传提示");
+                }
+
+                var reply = await RunWithAutoContinueAsync(session, effectiveText);
+
+                // 如果被中断，保存状态并提示用户
+                if (reply.Contains("repetition_detected") || reply.Contains("max iterations exceeded"))
+                {
+                    var continueHint = "报告生成过程中断。回复「继续」可从中断处恢复。";
+                    Console.WriteLine($"[FeishuWebhook] 流程中断，保存上下文: {Truncate(reply, 200)}");
+                    await feishuChannel.SendAsync(chatId, continueHint, CancellationToken.None);
+                    return;
+                }
 
                 Console.WriteLine($"[FeishuWebhook] AI 回复: ChatId={chatId}, Reply={Truncate(reply, 200)}");
                 await feishuChannel.SendAsync(chatId, reply, CancellationToken.None);
@@ -200,6 +217,7 @@ if (feishuChannel is not null)
             catch (Exception ex)
             {
                 Console.WriteLine($"[FeishuWebhook] AI 处理异常: ChatId={chatId}, Error={ex}");
+                await feishuChannel.SendAsync(chatId, "处理出错，回复「继续」可重试。", CancellationToken.None);
             }
             finally
             {
@@ -419,6 +437,13 @@ async Task<string> RunWithAutoContinueAsync(Session session, string userText)
             await Task.Delay(delay);
         }
     }
+}
+
+static bool IsContinueRequest(string text)
+{
+    var t = text.Trim().ToLowerInvariant();
+    return t is "继续" or "continue" or "继续吧" or "接着来" or "接着做" or "继续做"
+        || t.StartsWith("继续") && t.Length <= 6;
 }
 
 /// <summary>每轮工具调用打印进度到控制台</summary>
