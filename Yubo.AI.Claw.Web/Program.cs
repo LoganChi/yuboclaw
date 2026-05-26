@@ -8,6 +8,10 @@ using Yubo.AI.Claw.Web.Hooks;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// ── CORS（桌面端跨域支持） ────────────────────────────────
+builder.Services.AddCors(o => o.AddDefaultPolicy(p =>
+    p.AllowAnyOrigin().AllowAnyMethod().AllowAnyHeader()));
+
 // ── 配置 ────────────────────────────────────────────────
 var config = builder.Configuration;
 var llmEndpoint = config["LLM:Endpoint"] ?? throw new InvalidOperationException("Missing config: LLM:Endpoint");
@@ -133,6 +137,7 @@ var chatLocks = new ConcurrentDictionary<string, SemaphoreSlim>();
 
 // ── Build ───────────────────────────────────────────────
 var app = builder.Build();
+app.UseCors();
 app.UseStaticFiles();
 
 // ── 飞书 Channel（可选） ────────────────────────────────
@@ -179,4 +184,6 @@ if (bool.TryParse(config["Skills:Watch"], out var sw) && sw)
 // ── SPA fallback ────────────────────────────────────────
 app.MapFallbackToFile("index.html");
 
-app.Run($"http://0.0.0.0:{config["Port"] ?? "5000"}");
+// ── 端口：支持 --port=N 命令行参数 ──────────────────────
+var portArg = args.FirstOrDefault(a => a.StartsWith("--port="))?[7..];
+app.Run($"http://127.0.0.1:{portArg ?? config["Port"] ?? "15731"}");
