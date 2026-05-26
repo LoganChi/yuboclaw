@@ -10,7 +10,8 @@ public static class FeishuWebhookEndpoints
     public static void MapFeishuWebhook(this WebApplication app,
         FeishuChannel feishuChannel,
         AgentRuntime runtime,
-        ConcurrentDictionary<string, Session> sessions,
+        SessionManager sessionManager,
+        RolloutStore rolloutStore,
         ConcurrentDictionary<string, SemaphoreSlim> chatLocks,
         Func<string, string, CancellationToken, ValueTask>? onDocCreated)
     {
@@ -42,10 +43,16 @@ public static class FeishuWebhookEndpoints
             {
                 var sem = chatLocks.GetOrAdd(chatId, _ => new SemaphoreSlim(1, 1));
                 await sem.WaitAsync();
+                RolloutWriter? rolloutWriter = null;
                 try
                 {
                     var sessionId = $"feishu:{chatId}";
-                    var session = sessions.GetOrAdd(sessionId, id => new Session("feishu", id));
+                    var session = await sessionManager.GetOrCreateAsync(sessionId, "feishu", chatId, CancellationToken.None);
+
+                    // 注入 RolloutWriter 记录事件日志
+                    rolloutWriter = rolloutStore.GetOrCreateWriter(session.Id);
+                    runtime.SetRolloutWriter(rolloutWriter);
+
                     Console.WriteLine($"[FeishuWebhook] 开始处理: ChatId={chatId}, Text={text}");
 
                     // 设置文档创建即时通知：当 create_doc 成功时，立即发飞书消息通知用户
@@ -73,6 +80,9 @@ public static class FeishuWebhookEndpoints
                     }
 
                     var reply = await RunWithAutoContinueAsync(runtime, session, effectiveText);
+
+                    // 处理完成后持久化 Session
+                    await sessionManager.SaveAsync(session, CancellationToken.None);
 
                     // 中断处理
                     if (reply.Contains("repetition_detected") || reply.Contains("max iterations exceeded"))
@@ -104,6 +114,9 @@ public static class FeishuWebhookEndpoints
                 }
                 finally
                 {
+                    if (rolloutWriter is not null)
+                        await rolloutWriter.FlushAsync();
+                    runtime.SetRolloutWriter(null);
                     sem.Release();
                 }
             }, CancellationToken.None);

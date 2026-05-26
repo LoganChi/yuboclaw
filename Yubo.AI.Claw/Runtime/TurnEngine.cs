@@ -155,6 +155,16 @@ public sealed class TurnEngine
 
             await _goalStore.SaveAsync(goal, ct);
 
+            // 写入 TurnContext 快照到 Rollout（用于重建时恢复 token 统计）
+            _runtime.GetRolloutWriter()?.Enqueue(new TurnContextItem
+            {
+                TurnNumber = goal.Budget.TurnCount,
+                GoalId = goal.Id,
+                TotalInputTokens = session.TotalInputTokens,
+                TotalOutputTokens = session.TotalOutputTokens,
+                ContextTokens = session.LastKnownContextTokens
+            });
+
             result = EvaluateTurn(goal, limitReason ?? "");
 
             if (result == TurnResult.BudgetExceeded && !isFinalTurn)
@@ -319,7 +329,9 @@ public sealed class TurnEngine
     {
         if (_chatClient == null) return;
         var compactor = new ContextCompactor(_chatClient, _compactionPolicy!);
-        var result = await compactor.CompactAsync(session, ct, goal);
+        var result = await compactor.CompactAsync(session, ct, goal,
+            trigger: CompactionTrigger.PreTurn,
+            rolloutWriter: _runtime.GetRolloutWriter());
         if (result.Success)
         {
             Console.WriteLine(

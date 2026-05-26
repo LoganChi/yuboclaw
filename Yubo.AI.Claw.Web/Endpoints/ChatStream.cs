@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using Yubo.AI.Claw;
 
@@ -12,7 +11,8 @@ public static class ChatStreamEndpoints
         AgentRuntime runtime,
         TurnEngine turnEngine,
         GoalStore goalStore,
-        ConcurrentDictionary<string, Session> sessions)
+        SessionManager sessionManager,
+        RolloutStore rolloutStore)
     {
         app.MapPost("/api/chat/stream", async (HttpContext ctx) =>
         {
@@ -27,7 +27,11 @@ public static class ChatStreamEndpoints
             }
 
             var sessionId = req.SessionId ?? Guid.NewGuid().ToString("N");
-            var session = sessions.GetOrAdd(sessionId, id => new Session("web", id));
+            var session = await sessionManager.GetOrCreateAsync(sessionId, "web", sessionId, ctx.RequestAborted);
+
+            // 为此会话获取或创建 RolloutWriter，注入到 runtime
+            var rolloutWriter = rolloutStore.GetOrCreateWriter(session.Id);
+            runtime.SetRolloutWriter(rolloutWriter);
 
             ctx.Response.ContentType = "text/event-stream";
             ctx.Response.Headers.CacheControl = "no-cache";
@@ -88,8 +92,16 @@ public static class ChatStreamEndpoints
                         }
                     }
                 }
+
+                // Turn 结束后持久化 Session + flush rollout
+                await sessionManager.SaveAsync(session, cts.Token);
+                await rolloutWriter.FlushAsync(cts.Token);
             }
             catch (OperationCanceledException) { }
+            finally
+            {
+                runtime.SetRolloutWriter(null);
+            }
         });
     }
 }

@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using Microsoft.Extensions.AI;
 using OpenAI;
 using Yubo.AI.Claw;
+using Yubo.AI.Claw.Web;
 using Yubo.AI.Claw.Web.Endpoints;
 using Yubo.AI.Claw.Web.Hooks;
 
@@ -131,8 +132,9 @@ var runtime = new AgentRuntime(chatClient, tools, enrichedPrompt, [progressHook]
 // ── TurnEngine（Goal 模式） ──────────────────────────────
 var turnEngine = new TurnEngine(runtime, goalStore, goalConfig, compactionPolicy, chatClient);
 
-// ── Session 存储 ────────────────────────────────────────
-var sessions = new ConcurrentDictionary<string, Session>();
+// ── Session 管理器 + Rollout ────────────────────────────
+var rolloutStore = new RolloutStore(config["Memory:StoragePath"] ?? "./memory");
+var sessionManager = new SessionManager(memoryStore, rolloutStore);
 var chatLocks = new ConcurrentDictionary<string, SemaphoreSlim>();
 
 // ── Build ───────────────────────────────────────────────
@@ -160,11 +162,14 @@ if (!string.IsNullOrEmpty(feishuAppId) && !string.IsNullOrEmpty(feishuAppSecret)
 
 // ── 注册端点 ────────────────────────────────────────────
 if (feishuChannel is not null)
-    app.MapFeishuWebhook(feishuChannel, runtime, sessions, chatLocks, onDocCreated);
+    app.MapFeishuWebhook(feishuChannel, runtime, sessionManager, rolloutStore, chatLocks, onDocCreated);
 
-app.MapChatStream(runtime, turnEngine, goalStore, sessions);
-app.MapSessionApi(sessions, tools);
+app.MapChatStream(runtime, turnEngine, goalStore, sessionManager, rolloutStore);
+app.MapSessionApi(sessionManager, tools);
 app.MapGoalApi(goalStore);
+
+// ── 应用关闭时清理 Rollout Writers ──────────────────────────
+app.Lifetime.ApplicationStopping.Register(async () => await rolloutStore.CloseAllAsync());
 
 // ── Skill + Prompt 热重载 ─────────────────────────────────
 if (bool.TryParse(config["Skills:Watch"], out var sw) && sw)

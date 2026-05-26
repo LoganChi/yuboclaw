@@ -28,6 +28,15 @@ public sealed class Session
     public Session(string channelId, string senderId)
         : this(Guid.NewGuid().ToString("N"), channelId, senderId, 0, 0, 0, []) { }
 
+    /// <summary>使用指定 ID 创建 Session（用于持久化恢复和外部 ID 映射）。</summary>
+    public static Session WithId(string id, string channelId, string senderId)
+        => new(id, channelId, senderId, 0, 0, 0, []);
+
+    /// <summary>从 Rollout 重建 Session（带历史和元数据）。</summary>
+    internal static Session FromRollout(string id, string channelId, string senderId,
+        int totalInputTokens, int totalOutputTokens, int lastKnownContextTokens, List<ChatTurn> history)
+        => new(id, channelId, senderId, totalInputTokens, totalOutputTokens, lastKnownContextTokens, history);
+
     private Session(string id, string channelId, string senderId,
         int totalInputTokens, int totalOutputTokens, int lastKnownContextTokens, List<ChatTurn> history)
     {

@@ -6,7 +6,7 @@ public sealed class ChatTurn
     public string Content { get; }
     public DateTimeOffset Timestamp { get; }
 
-    private ChatTurn(string role, string content, DateTimeOffset timestamp)
+    internal ChatTurn(string role, string content, DateTimeOffset timestamp)
     {
         Role = role;
         Content = content;

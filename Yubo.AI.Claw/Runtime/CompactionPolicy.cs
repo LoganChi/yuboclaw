@@ -17,3 +17,18 @@ public sealed class CompactionPolicy
     /// <summary>是否启用自动压缩。默认 true。</summary>
     public bool Enabled { get; init; } = true;
 }
+
+/// <summary>
+/// 压缩触发类型。参考 Codex 的三种触发时机。
+/// </summary>
+public enum CompactionTrigger
+{
+    /// <summary>Turn 开始前主动检查。</summary>
+    PreTurn,
+
+    /// <summary>Turn 中 token overflow 时。</summary>
+    MidTurn,
+
+    /// <summary>外部 API 手动触发。</summary>
+    Manual
+}

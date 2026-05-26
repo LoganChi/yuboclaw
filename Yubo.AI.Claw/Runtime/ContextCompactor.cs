@@ -13,6 +13,9 @@ public sealed class CompactionResult
     public string? Summary { get; init; }
     public string? ErrorMessage { get; init; }
 
+    /// <summary>压缩产生的 RolloutItem（包含 replacement_history），用于写入事件日志。</summary>
+    public CompactedRolloutItem? RolloutItem { get; init; }
+
     public static CompactionResult Failed(string error, int tokensBefore) => new()
     {
         Success = false,
@@ -38,12 +41,18 @@ public sealed class ContextCompactor
 
     /// <summary>
     /// 执行上下文压缩。流程：
-    /// 1. 构造压缩 prompt + 全部历史 → LLM 生成摘要
-    /// 2. 提取用户消息，按 token 预算倒序保留最近的
-    /// 3. 构建新历史：摘要(user) + 保留的用户消息
-    /// 4. 替换 session 历史
+    /// 1. 保存旧历史快照为 replacement_history
+    /// 2. 构造压缩 prompt + 全部历史 → LLM 生成摘要
+    /// 3. 提取用户消息，按 token 预算倒序保留最近的
+    /// 4. 构建新历史：摘要(user) + 保留的用户消息
+    /// 5. 替换 session 历史
     /// </summary>
-    public async Task<CompactionResult> CompactAsync(Session session, CancellationToken ct, Goal? goal = null)
+    public async Task<CompactionResult> CompactAsync(
+        Session session,
+        CancellationToken ct,
+        Goal? goal = null,
+        CompactionTrigger trigger = CompactionTrigger.MidTurn,
+        RolloutWriter? rolloutWriter = null)
     {
         var tokensBefore = session.LastKnownContextTokens;
         var history = session.History;
@@ -53,17 +62,24 @@ public sealed class ContextCompactor
             return CompactionResult.Failed("历史为空，无需压缩", tokensBefore);
         }
 
-        // 1. 构造压缩 prompt + 历史，调用 LLM 生成摘要
+        // 1. 保存旧历史快照（replacement_history）
+        var replacementHistory = history.Select(t => new MessageItem
+        {
+            Role = t.Role,
+            Content = t.Content
+        }).ToList();
+
+        // 2. 构造压缩 prompt + 历史，调用 LLM 生成摘要
         var summary = await GenerateSummaryAsync(history, goal, ct);
         if (summary == null)
         {
             return CompactionResult.Failed("摘要生成失败", tokensBefore);
         }
 
-        // 2. 收集用户消息，按 token 预算倒序保留
+        // 3. 收集用户消息，按 token 预算倒序保留
         var retainedUserMessages = RetainUserMessages(session.GetUserMessages(), _policy.UserMessageBudgetTokens);
 
-        // 3. 构建压缩后的新历史
+        // 4. 构建压缩后的新历史
         var newHistory = new List<ChatTurn>();
         var prefix = CompactPrompt.RenderSummaryPrefix();
         if (goal != null)
@@ -75,16 +91,29 @@ public sealed class ContextCompactor
         newHistory.Add(ChatTurn.User(prefix + summary));
         newHistory.AddRange(retainedUserMessages);
 
-        // 4. 替换历史
+        // 5. 替换历史
         session.ReplaceHistory(newHistory);
         // 压缩后重置活跃 token，下次 LLM 调用会重新获取真实值
         session.UpdateContextTokens(0);
+
+        // 6. 构建 CompactedRolloutItem（包含 replacement_history）
+        var compactedItem = new CompactedRolloutItem
+        {
+            Summary = summary,
+            ReplacementHistory = replacementHistory,
+            TokensBefore = tokensBefore,
+            Trigger = trigger.ToString()
+        };
+
+        // 7. 写入 rollout 事件日志
+        rolloutWriter?.Enqueue(compactedItem);
 
         return new CompactionResult
         {
             Success = true,
             TokensBefore = tokensBefore,
-            Summary = summary
+            Summary = summary,
+            RolloutItem = compactedItem
         };
     }
 

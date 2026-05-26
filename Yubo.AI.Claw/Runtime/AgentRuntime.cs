@@ -22,6 +22,13 @@ public sealed class AgentRuntime : IAgentRuntime
     private readonly int? _maxTotalTokens;
     private readonly CircuitBreaker? _circuitBreaker;
     private readonly CompactionPolicy? _compactionPolicy;
+    private RolloutWriter? _rolloutWriter;
+
+    /// <summary>注入 RolloutWriter 以记录事件日志。可在运行时动态设置。</summary>
+    public void SetRolloutWriter(RolloutWriter? writer) => _rolloutWriter = writer;
+
+    /// <summary>获取当前的 RolloutWriter（TurnEngine 需要访问）。</summary>
+    public RolloutWriter? GetRolloutWriter() => _rolloutWriter;
 
     public AgentRuntime(IChatClient chatClient)
         : this(chatClient, [], null, [], null, null, null, null) { }
@@ -92,6 +99,7 @@ public sealed class AgentRuntime : IAgentRuntime
     {
         session.AddHistory(ChatTurn.User(userMessage));
         TrimHistoryIfNeeded(session);
+        _rolloutWriter?.Enqueue(new MessageItem { Role = "user", Content = userMessage });
 
         var effectivePrompt = systemPromptSuffix != null
             ? (_systemPrompt ?? "") + "\n\n" + systemPromptSuffix
@@ -129,6 +137,7 @@ public sealed class AgentRuntime : IAgentRuntime
             {
                 var text = assistantMessage.Text ?? string.Empty;
                 session.AddHistory(ChatTurn.Assistant(text));
+                _rolloutWriter?.Enqueue(new MessageItem { Role = "assistant", Content = text });
                 return text;
             }
 
@@ -149,6 +158,7 @@ public sealed class AgentRuntime : IAgentRuntime
             foreach (var tc in toolCalls)
             {
                 var args = tc.Arguments != null ? JsonSerializer.Serialize(tc.Arguments) : "{}";
+                _rolloutWriter?.Enqueue(new ToolCallItem { ToolName = tc.Name!, Arguments = args, CallId = tc.CallId });
                 var repetitionResult = CheckRepetition(recentToolSignatures, tc.Name!, args);
                 if (repetitionResult is not null)
                     return repetitionResult;
@@ -172,6 +182,7 @@ public sealed class AgentRuntime : IAgentRuntime
     {
         session.AddHistory(ChatTurn.User(userMessage));
         TrimHistoryIfNeeded(session);
+        _rolloutWriter?.Enqueue(new MessageItem { Role = "user", Content = userMessage });
 
         var effectivePrompt = systemPromptSuffix != null
             ? (_systemPrompt ?? "") + "\n\n" + systemPromptSuffix
@@ -223,6 +234,7 @@ public sealed class AgentRuntime : IAgentRuntime
                 if (!string.IsNullOrEmpty(text))
                 {
                     session.AddHistory(ChatTurn.Assistant(text));
+                    _rolloutWriter?.Enqueue(new MessageItem { Role = "assistant", Content = text });
                 }
 
                 yield return AgentStreamEvent.Complete();
@@ -261,6 +273,8 @@ public sealed class AgentRuntime : IAgentRuntime
                     yield return AgentStreamEvent.LimitReached("guard_terminated");
                     yield break;
                 }
+
+                _rolloutWriter?.Enqueue(new ToolCallItem { ToolName = toolCall.Name!, Arguments = argumentsJson, CallId = toolCall.CallId });
 
                 yield return AgentStreamEvent.ToolStarted(toolCall.Name);
 
@@ -430,7 +444,9 @@ public sealed class AgentRuntime : IAgentRuntime
     {
         if (!_tools.TryGetValue(toolCall.Name, out var tool))
         {
-            return $"Error: Unknown tool '{toolCall.Name}'";
+            var errMsg = $"Error: Unknown tool '{toolCall.Name}'";
+            _rolloutWriter?.Enqueue(new ToolResultItem { CallId = toolCall.CallId, ToolName = toolCall.Name!, Result = errMsg, Failed = true });
+            return errMsg;
         }
 
         var argumentsJson = toolCall.Arguments != null
@@ -547,6 +563,13 @@ public sealed class AgentRuntime : IAgentRuntime
         finally
         {
             stopwatch.Stop();
+            _rolloutWriter?.Enqueue(new ToolResultItem
+            {
+                CallId = toolCall.CallId,
+                ToolName = toolCall.Name!,
+                Result = result ?? string.Empty,
+                Failed = failed
+            });
             await RunAfterHooksAsync(toolCall.Name, argumentsJson, result ?? string.Empty, stopwatch.Elapsed, failed, ct);
             if (!failed)
             {
@@ -643,7 +666,9 @@ public sealed class AgentRuntime : IAgentRuntime
     private async Task CompactAsync(Session session, CancellationToken ct)
     {
         var compactor = new ContextCompactor(_chatClient, _compactionPolicy!);
-        var result = await compactor.CompactAsync(session, ct);
+        var result = await compactor.CompactAsync(session, ct,
+            trigger: CompactionTrigger.MidTurn,
+            rolloutWriter: _rolloutWriter);
         if (result.Success)
         {
             Console.WriteLine(

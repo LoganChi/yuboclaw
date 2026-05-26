@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Yubo.AI.Claw;
 
 namespace Yubo.AI.Claw.Web.Endpoints;
@@ -6,21 +5,22 @@ namespace Yubo.AI.Claw.Web.Endpoints;
 public static class SessionApiEndpoints
 {
     public static void MapSessionApi(this WebApplication app,
-        ConcurrentDictionary<string, Session> sessions,
+        SessionManager sessionManager,
         List<ITool> tools)
     {
         app.MapGet("/api/sessions", () =>
-            sessions.Select(kvp => new { Id = kvp.Key, Turns = kvp.Value.History.Count }).ToList());
+            sessionManager.GetAllCached().Select(s => new { Id = s.Id, Turns = s.History.Count }).ToList());
 
-        app.MapDelete("/api/sessions/{id}", (string id) =>
+        app.MapDelete("/api/sessions/{id}", async (string id, CancellationToken ct) =>
         {
-            sessions.TryRemove(id, out _);
+            await sessionManager.DeleteAsync(id, ct);
             return Results.Ok();
         });
 
         app.MapGet("/api/sessions/{id}/stats", (string id) =>
         {
-            if (!sessions.TryGetValue(id, out var session))
+            var session = sessionManager.TryGetCached(id);
+            if (session is null)
                 return Results.NotFound();
 
             return Results.Ok(new
