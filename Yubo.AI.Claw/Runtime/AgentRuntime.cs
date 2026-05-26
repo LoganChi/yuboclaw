@@ -16,7 +16,7 @@ public sealed class AgentRuntime : IAgentRuntime
     private readonly IReadOnlyList<IToolHook> _hooks;
     private readonly IToolGovernanceService? _governanceService;
     private readonly ChatOptions? _chatOptions;
-    private string? _systemPrompt;
+    private volatile string? _systemPrompt;
     private readonly int _maxIterations;
     private readonly int? _maxHistoryTurns;
     private readonly int? _maxTotalTokens;
@@ -134,7 +134,7 @@ public sealed class AgentRuntime : IAgentRuntime
 
             messages.Add(assistantMessage);
 
-            // 执行前预检：Guard 快速过滤预算/限流（并行模式下无法中途拦截，至少提前拦截）
+            // 执行前预检：Guard 快速过滤预算/限流
             if (toolGuard != null)
             {
                 foreach (var tc in toolCalls)
@@ -145,20 +145,17 @@ public sealed class AgentRuntime : IAgentRuntime
                 }
             }
 
-            var toolResults = await ExecuteToolCallsAsync(session, toolCalls, approvalCallback, ct);
-            messages.Add(new ChatMessage(ChatRole.Tool, toolResults));
-
-            // 执行后：重复检测（image_gen 等重试类工具放宽到 5 次）
+            // 执行前：重复检测（在执行前拦截，避免浪费工具调用）
             foreach (var tc in toolCalls)
             {
                 var args = tc.Arguments != null ? JsonSerializer.Serialize(tc.Arguments) : "{}";
-                var sig = $"{tc.Name}:{(args.Length > 100 ? args[..100] : args)}";
-                recentToolSignatures.Enqueue(sig);
-                var threshold = tc.Name == "image_gen" ? 5 : 3;
-                while (recentToolSignatures.Count > threshold) recentToolSignatures.Dequeue();
-                if (recentToolSignatures.Count >= threshold && recentToolSignatures.Distinct().Count() == 1)
-                    return $"[repetition_detected: {tc.Name}]";
+                var repetitionResult = CheckRepetition(recentToolSignatures, tc.Name!, args);
+                if (repetitionResult is not null)
+                    return repetitionResult;
             }
+
+            var toolResults = await ExecuteToolCallsAsync(session, toolCalls, approvalCallback, ct);
+            messages.Add(new ChatMessage(ChatRole.Tool, toolResults));
         }
 
         return "[max iterations exceeded]";
@@ -246,11 +243,26 @@ public sealed class AgentRuntime : IAgentRuntime
             var toolResults = new List<AIContent>();
             foreach (var toolCall in functionCalls)
             {
-                yield return AgentStreamEvent.ToolStarted(toolCall.Name);
-
                 var argumentsJson = toolCall.Arguments != null
                     ? JsonSerializer.Serialize(toolCall.Arguments)
                     : "{}";
+
+                // 执行前：重复检测（在执行前拦截，避免浪费工具调用）
+                var repetitionResult = CheckRepetition(recentToolSignatures, toolCall.Name!, argumentsJson);
+                if (repetitionResult is not null)
+                {
+                    yield return AgentStreamEvent.LimitReached(repetitionResult);
+                    yield break;
+                }
+
+                // 执行前：Guard 检查（预算/限流）
+                if (toolGuard != null && !await toolGuard(toolCall.Name!, argumentsJson, ct))
+                {
+                    yield return AgentStreamEvent.LimitReached("guard_terminated");
+                    yield break;
+                }
+
+                yield return AgentStreamEvent.ToolStarted(toolCall.Name);
 
                 if (_tools.TryGetValue(toolCall.Name, out var tool) &&
                     tool is IStreamingTool streamingTool)
@@ -272,24 +284,6 @@ public sealed class AgentRuntime : IAgentRuntime
                     var result = await ExecuteToolAsync(session, toolCall, approvalCallback, ct);
                     toolResults.Add(new FunctionResultContent(toolCall.CallId, result));
                     yield return AgentStreamEvent.ToolCompleted(toolCall.Name, "success");
-                }
-
-                // 工具调用后：Guard 检查（预算/限流）
-                if (toolGuard != null && !await toolGuard(toolCall.Name!, argumentsJson, ct))
-                {
-                    yield return AgentStreamEvent.LimitReached("guard_terminated");
-                    yield break;
-                }
-
-                // 重复检测：相同 tool+args 连续触发 → 死循环（image_gen 放宽到 5 次）
-                var sig = $"{toolCall.Name}:{(argumentsJson.Length > 100 ? argumentsJson[..100] : argumentsJson)}";
-                recentToolSignatures.Enqueue(sig);
-                var threshold = toolCall.Name == "image_gen" ? 5 : 3;
-                while (recentToolSignatures.Count > threshold) recentToolSignatures.Dequeue();
-                if (recentToolSignatures.Count >= threshold && recentToolSignatures.Distinct().Count() == 1)
-                {
-                    yield return AgentStreamEvent.LimitReached($"repetition_detected: {toolCall.Name}");
-                    yield break;
                 }
             }
 
@@ -661,6 +655,22 @@ public sealed class AgentRuntime : IAgentRuntime
             Console.WriteLine(
                 $"[AgentRuntime] 上下文压缩失败: {result.ErrorMessage}");
         }
+    }
+
+    /// <summary>
+    /// 重复检测：相同 tool+args 连续触发阈值次 → 判定为死循环。
+    /// 返回 null 表示正常，返回错误字符串表示检测到重复。
+    /// </summary>
+    private static string? CheckRepetition(Queue<string> recentToolSignatures, string toolName, string args)
+    {
+        const int maxSignatureLength = 300;
+        var sig = $"{toolName}:{(args.Length > maxSignatureLength ? args[..maxSignatureLength] : args)}";
+        recentToolSignatures.Enqueue(sig);
+        var threshold = toolName is "image_gen" or "feishu_cli" ? 5 : 3;
+        while (recentToolSignatures.Count > threshold) recentToolSignatures.Dequeue();
+        if (recentToolSignatures.Count >= threshold && recentToolSignatures.Distinct().Count() == 1)
+            return $"[repetition_detected: {toolName}]";
+        return null;
     }
 
     private static List<ChatMessage> BuildMessages(Session session, string? systemPrompt)

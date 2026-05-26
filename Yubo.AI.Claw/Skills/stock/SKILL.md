@@ -66,24 +66,35 @@ web_fetch url="https://hq.sinajs.cn/list={symbol}"
 
 ## 新闻获取
 
-### 东方财富新闻搜索
+### 同花顺新闻（推荐）
+
+```
+web_fetch url="https://stockpage.10jqka.com.cn/ajax/code/{纯数字代码}/type/news/"
+```
+
+返回 HTML 片段（以 "success" 前缀开头），包含新闻列表：
+- 每个 `<a class="client">` 标签为一条新闻
+- `title` 属性或标签文本为标题
+- 父级 `<dl>` 中的 `<dd>` 为摘要
+- `<span class="date">` 为日期
+- `href` 为新闻链接（形如 `/field/YYYYMMDD/NNNNNNNNN.shtml`）
+
+如果 web_fetch 无法正确解析 HTML，可改用 `web_search` 工具搜索"{股票名} 新闻 最新"。
+
+### 东方财富新闻搜索（备用，可能返回 400）
 
 ```
 web_fetch url="https://search-api-web.eastmoney.com/search/jsonp?cb=jQuery&client=web&keyword={纯数字代码}&pageindex=1&pagesize=10&type=1"
 ```
 
-返回 JSONP 格式（`jQuery({...})`），需去掉外层回调函数名，解析内部 JSON：
-- `Data.Article.List[]` 或 `Data.List[]` 为新闻列表
-- 每条新闻包含：`Title`（标题）、`ShowTime`（时间）、`Content`（摘要）、`Source`（来源）
-
-标题中可能包含 `<em>` 等 HTML 高亮标签，需清理。
+注意：此接口经常返回 HTTP 400，不推荐优先使用。如返回异常请改用同花顺或 web_search。
 
 ## 分析能力
 
 当用户要求分析一只股票时，你应该：
 
 1. **获取实时行情**：用腾讯接口拉取当前价格、涨跌幅、成交量
-2. **获取近期新闻**：用东方财富接口拉取最近 5 条新闻
+2. **获取近期新闻**：用同花顺接口拉取最近新闻，如失败则用 web_search
 3. **输出分析报告**，包含：
    - 行情概况（价格、涨跌、成交）
    - 涨跌停状态判断（根据市场规则计算）
