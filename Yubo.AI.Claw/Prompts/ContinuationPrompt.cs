@@ -58,6 +58,16 @@ public static class ContinuationPrompt
         sb.AppendLine("- Current status: 距离目标还有多远");
         sb.AppendLine("- Next step: 下一步要做什么");
         sb.AppendLine();
+        sb.AppendLine("## 用户交互（ask_user）");
+        sb.AppendLine("当目标描述有歧义、技术方案有多种选择、或需要用户确认关键决策时，调用 ask_user 工具。");
+        sb.AppendLine("规则：");
+        sb.AppendLine("- 每个问题必须提供 2-4 个具体选项，不允许纯开放式提问");
+        sb.AppendLine("- 推荐选项放在第一个，label 后缀加 '(推荐)'");
+        sb.AppendLine("- 每个选项的 description 要解释选择后的影响或代价");
+        sb.AppendLine("- 一次最多提 3 个问题，尽量只提 1 个");
+        sb.AppendLine("- 能自主决策的不要问（如缩进风格、变量命名等细节）");
+        sb.AppendLine("- 必须问的场景：技术栈选型、影响范围大的架构决策、目标本身的歧义");
+        sb.AppendLine();
         sb.AppendLine("完成后必须调用 update_goal(status=complete) 声明完成。");
         sb.AppendLine("</goal_context>");
         return sb.ToString();

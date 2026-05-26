@@ -17,9 +17,16 @@ public sealed class GoalBudget
     public bool IsBudgetExceeded =>
         TotalBudgetTokens.HasValue && ConsumedTokens >= TotalBudgetTokens.Value;
 
-    /// <summary>Wall Clock 超时检查。</summary>
+    /// <summary>
+    /// 墙上时钟暂停补偿。等待用户输入期间不计入 WallClock。
+    /// </summary>
+    private TimeSpan _wallClockPausedOffset = TimeSpan.Zero;
+    private DateTimeOffset _wallClockPausedAt;
+
+    /// <summary>Wall Clock 超时检查（扣除暂停时间）。</summary>
     public bool IsWallClockExceeded =>
-        WallClockLimit.HasValue && DateTimeOffset.UtcNow - StartedAt > WallClockLimit.Value;
+        WallClockLimit.HasValue &&
+        (DateTimeOffset.UtcNow - StartedAt - _wallClockPausedOffset) > WallClockLimit.Value;
 
     /// <summary>累计工具调用总次数（跨所有 Turn），用于死循环防控。</summary>
     public int TotalToolCalls { get; set; }
@@ -28,5 +35,18 @@ public sealed class GoalBudget
     {
         ConsumedTokens += deltaTokens;
         TurnCount++;
+    }
+
+    /// <summary>暂停墙上时钟计时（等待用户输入时调用）。</summary>
+    public void PauseWallClock() => _wallClockPausedAt = DateTimeOffset.UtcNow;
+
+    /// <summary>恢复墙上时钟计时，将暂停时间计入补偿。</summary>
+    public void ResumeWallClock()
+    {
+        if (_wallClockPausedAt != default)
+        {
+            _wallClockPausedOffset += DateTimeOffset.UtcNow - _wallClockPausedAt;
+            _wallClockPausedAt = default;
+        }
     }
 }

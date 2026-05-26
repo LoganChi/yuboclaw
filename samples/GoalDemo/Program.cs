@@ -74,6 +74,64 @@ var searchApiKey = config["WebSearch:ApiKey"]
     ?? Environment.GetEnvironmentVariable("TAVILY_API_KEY")
     ?? "";
 
+// ── ask_user 回调（Console 交互） ──────────────────────
+// Goal 引用在 Goal 模式创建后设置
+Goal? currentGoal = null;
+
+async ValueTask<AskUserResponse> AskUserConsoleFunc(AskUserArgs args, string callId, CancellationToken ct)
+{
+    var answers = new List<AskUserAnswer>();
+
+    // 暂停墙上时钟，等待用户输入不扣预算
+    currentGoal?.Budget.PauseWallClock();
+    try
+    {
+        foreach (var q in args.Questions)
+        {
+            Console.ForegroundColor = ConsoleColor.Yellow;
+            Console.WriteLine();
+            Console.WriteLine($"  ┌─ 需要确认: {q.Header} ─────────────────");
+            Console.WriteLine($"  │ {q.Question}");
+            for (var i = 0; i < q.Options.Length; i++)
+                Console.WriteLine($"  │   [{i + 1}] {q.Options[i].Label} — {q.Options[i].Description}");
+            Console.WriteLine("  │   [0] 其他（自由输入）");
+            Console.Write("  │ 请选择: ");
+            Console.ResetColor();
+
+            var input = await Task.Run(() =>
+            {
+                try { return Console.ReadLine(); }
+                catch (OperationCanceledException) { return (string?)null; }
+            }, ct);
+
+            if (string.IsNullOrEmpty(input))
+            {
+                answers.Add(new AskUserAnswer { QuestionId = q.Id, Answer = "" });
+                continue;
+            }
+
+            if (int.TryParse(input.Trim(), out var choice) && choice >= 1 && choice <= q.Options.Length)
+            {
+                answers.Add(new AskUserAnswer { QuestionId = q.Id, Answer = q.Options[choice - 1].Label });
+            }
+            else
+            {
+                answers.Add(new AskUserAnswer { QuestionId = q.Id, Answer = input.Trim() });
+            }
+        }
+
+        Console.ForegroundColor = ConsoleColor.Yellow;
+        Console.WriteLine("  └────────────────────────────────────");
+        Console.ResetColor();
+    }
+    finally
+    {
+        currentGoal?.Budget.ResumeWallClock();
+    }
+
+    return new AskUserResponse { Answers = answers.ToArray() };
+}
+
 var tools = new List<ITool>
 {
     new FileReadTool(toolingConfig),
@@ -86,6 +144,8 @@ var tools = new List<ITool>
     // Goal 工具（Goal 由代码预创建，AI 通过 get/update 管理）
     new GetGoalTool(goalStore),
     new UpdateGoalTool(goalStore, goalConfig),
+    // 用户交互工具
+    new AskUserTool(AskUserConsoleFunc),
 };
 
 if (!string.IsNullOrEmpty(searchApiKey))
@@ -99,7 +159,16 @@ if (!string.IsNullOrEmpty(searchApiKey))
 }
 
 // ── System Prompt ─────────────────────────────────────
-var systemPrompt = "你是一个有用的AI助手，能够使用工具完成复杂任务。";
+var systemPrompt = """
+    你是一个有用的AI助手，能够使用工具完成复杂任务。
+
+    ## 用户交互
+    你可以使用 ask_user 工具向用户提问。当遇到以下情况时，你应该主动提问而不是猜测：
+    - 目标描述有歧义，存在多种合理的理解
+    - 技术方案有多种选择，且各选择的影响差异显著
+    - 需要确认关键决策（如技术栈选型、架构方向、目标范围）
+    不要在不确定的情况下自行假设用户意图。
+    """;
 
 if (toolingConfig.AllowedWriteRoots is { Length: > 0 })
     tools.Add(new FileWriteTool(toolingConfig));
@@ -161,6 +230,7 @@ try
             }
         };
         await goalStore.SaveAsync(goal, cts.Token);
+        currentGoal = goal;
 
         var turnEngine = new TurnEngine(runtime, goalStore, goalConfig);
 
@@ -187,6 +257,11 @@ try
                     Console.WriteLine();
                     Console.ForegroundColor = ConsoleColor.Cyan;
                     Console.WriteLine($"  [工具调用] {evt.ToolName}");
+                    Console.ResetColor();
+                    break;
+                case "ask_user":
+                    Console.ForegroundColor = ConsoleColor.DarkYellow;
+                    Console.WriteLine($"  [等待用户确认] {evt.Text}");
                     Console.ResetColor();
                     break;
                 case "tool_completed":

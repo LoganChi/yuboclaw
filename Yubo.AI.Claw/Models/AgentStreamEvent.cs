@@ -17,4 +17,11 @@ public readonly record struct AgentStreamEvent
     public static AgentStreamEvent GoalTurnCompleted(string goalState, int turnCount) => new() { Type = "goal_turn_completed", Text = goalState, ResultStatus = turnCount.ToString() };
     public static AgentStreamEvent CompactionCompleted(int tokensBefore, int tokensAfter) => new() { Type = "compaction_completed", Text = $"{tokensBefore}→{tokensAfter}" };
     public static AgentStreamEvent ProgressReport(string done, string status, string next) => new() { Type = "progress_report", Text = $"Done: {done}\nStatus: {status}\nNext: {next}" };
+
+    /// <summary>
+    /// AI 向用户提问事件（对齐 Codex 的 RequestUserInputEvent）。
+    /// 前端收到此事件后渲染交互 UI，等待用户回答。
+    /// </summary>
+    public static AgentStreamEvent AskUserRequested(string callId, string questionSummary)
+        => new() { Type = "ask_user", ToolName = callId, Text = questionSummary };
 }
