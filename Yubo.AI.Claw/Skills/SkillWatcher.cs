@@ -3,12 +3,12 @@ using System.Threading.Channels;
 namespace Yubo.AI.Claw;
 
 /// <summary>
-/// 监视 Skills 目录中 SKILL.md 文件变更，防抖后触发重载回调。
-/// 参考 OpenClaw 的 SkillWatcherService 实现。
+/// 监视 Skills 目录和 Prompts 目录中文件变更，防抖后触发重载回调。
 /// </summary>
 public sealed class SkillWatcher : IDisposable
 {
     private readonly string _watchRoot;
+    private readonly string? _promptsDir;
     private readonly Func<List<SkillDefinition>> _reloadCallback;
     private readonly List<FileSystemWatcher> _watchers = [];
     private readonly Channel<byte> _reloadRequests = Channel.CreateUnbounded<byte>(new UnboundedChannelOptions
@@ -22,9 +22,10 @@ public sealed class SkillWatcher : IDisposable
     private bool _started;
     private bool _disposed;
 
-    public SkillWatcher(string watchRoot, Func<List<SkillDefinition>> reloadCallback)
+    public SkillWatcher(string watchRoot, string? promptsDir, Func<List<SkillDefinition>> reloadCallback)
     {
         _watchRoot = watchRoot;
+        _promptsDir = promptsDir;
         _reloadCallback = reloadCallback;
     }
 
@@ -62,6 +63,35 @@ public sealed class SkillWatcher : IDisposable
         catch
         {
             // 目录不可访问时不监视
+        }
+
+        // 监控 Prompts 目录
+        if (!string.IsNullOrEmpty(_promptsDir))
+        {
+            try
+            {
+                Directory.CreateDirectory(_promptsDir);
+
+                var promptWatcher = new FileSystemWatcher(_promptsDir, "*.md")
+                {
+                    IncludeSubdirectories = false,
+                    NotifyFilter = NotifyFilters.CreationTime |
+                                   NotifyFilters.FileName |
+                                   NotifyFilters.LastWrite |
+                                   NotifyFilters.Size,
+                    EnableRaisingEvents = true
+                };
+
+                promptWatcher.Changed += OnChanged;
+                promptWatcher.Created += OnChanged;
+                promptWatcher.Deleted += OnChanged;
+                promptWatcher.Renamed += OnChanged;
+                _watchers.Add(promptWatcher);
+            }
+            catch
+            {
+                // 目录不可访问时不监视
+            }
         }
     }
 
