@@ -72,6 +72,18 @@ public sealed class RolloutStore
         return path is not null && File.Exists(path);
     }
 
+    /// <summary>列出所有 Rollout 文件对应的 Session ID。</summary>
+    public IReadOnlyList<string> ListSessionIds()
+    {
+        if (!Directory.Exists(_rolloutDir))
+            return Array.Empty<string>();
+
+        return Directory.GetFiles(_rolloutDir, "*.jsonl")
+            .Select(f => Path.GetFileNameWithoutExtension(f))
+            .Where(id => !string.IsNullOrEmpty(id))
+            .ToList();
+    }
+
     /// <summary>关闭并释放指定会话的 Writer。</summary>
     public async ValueTask CloseWriterAsync(string sessionId)
     {

@@ -80,6 +80,41 @@ public sealed class SessionManager
     }
 
     /// <summary>
+    /// 尝试加载 Session（缓存 → Rollout → JSON），不创建新 Session。
+    /// </summary>
+    public async ValueTask<Session?> TryLoadAsync(string sessionId, CancellationToken ct)
+    {
+        // 1. 内存缓存
+        if (_cache.TryGetValue(sessionId, out var cached))
+            return cached;
+
+        // 2. JSONL Rollout 重建
+        if (_rolloutStore is not null && _rolloutStore.HasRollout(sessionId))
+        {
+            var rolloutPath = _rolloutStore.GetRolloutPath(sessionId);
+            if (rolloutPath is not null)
+            {
+                var reconstructed = await RolloutReconstructor.ReconstructAsync(rolloutPath, ct);
+                if (reconstructed is not null)
+                {
+                    _cache[sessionId] = reconstructed;
+                    return reconstructed;
+                }
+            }
+        }
+
+        // 3. JSON 快照
+        var stored = await _store.GetSessionAsync(sessionId, ct);
+        if (stored is not null)
+        {
+            _cache[sessionId] = stored;
+            return stored;
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// 获取缓存的 Session（不查询持久化层）。
     /// </summary>
     public Session? TryGetCached(string sessionId)
@@ -93,5 +128,31 @@ public sealed class SessionManager
     public IReadOnlyList<Session> GetAllCached()
     {
         return _cache.Values.ToArray();
+    }
+
+    /// <summary>
+    /// 列出所有已知 Session ID（缓存 + Rollout + 持久化层）。
+    /// </summary>
+    public async ValueTask<IReadOnlyList<string>> ListAllSessionIdsAsync(CancellationToken ct)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+
+        // 1. 内存缓存
+        foreach (var id in _cache.Keys)
+            ids.Add(id);
+
+        // 2. Rollout 文件
+        if (_rolloutStore is not null)
+        {
+            foreach (var id in _rolloutStore.ListSessionIds())
+                ids.Add(id);
+        }
+
+        // 3. 持久化层
+        var storeIds = await _store.ListSessionIdsAsync(ct);
+        foreach (var id in storeIds)
+            ids.Add(id);
+
+        return ids.ToArray();
     }
 }
