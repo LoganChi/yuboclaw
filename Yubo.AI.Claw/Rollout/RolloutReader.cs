@@ -30,7 +30,7 @@ public sealed class RolloutReader
                 if (item is not null)
                     items.Add(item);
             }
-            catch (JsonException)
+            catch (Exception ex) when (ex is JsonException or NotSupportedException)
             {
                 // 跳过无法解析的行
             }

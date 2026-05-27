@@ -17,11 +17,19 @@ public static class RolloutReconstructor
         if (!File.Exists(jsonlPath))
             return null;
 
-        var items = await RolloutReader.ReadAllAsync(jsonlPath, ct);
-        if (items.Count == 0)
-            return null;
+        try
+        {
+            var items = await RolloutReader.ReadAllAsync(jsonlPath, ct);
+            if (items.Count == 0)
+                return null;
 
-        return ReconstructFromItems(items);
+            return ReconstructFromItems(items);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[RolloutReconstructor] 重建失败，将回退到 JSON 快照: {ex.Message}");
+            return null;
+        }
     }
 
     /// <summary>

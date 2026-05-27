@@ -291,7 +291,11 @@ public sealed class FileMemoryStore : IMemoryStore
         }
     }
 
-    private string GetSessionPath(string sessionId) => Path.Combine(_sessionsDir, $"{sessionId}.json");
+    private string GetSessionPath(string sessionId)
+    {
+        var safeName = sessionId.Replace(':', '_');
+        return Path.Combine(_sessionsDir, $"{safeName}.json");
+    }
 
     /// <summary>
     /// Note key → 文件路径。user:pref → notes/user/pref.md
