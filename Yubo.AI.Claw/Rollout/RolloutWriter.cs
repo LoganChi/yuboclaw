@@ -1,31 +1,33 @@
 using System.Text.Json;
 using System.Threading.Channels;
+using Microsoft.EntityFrameworkCore;
 
 namespace Yubo.AI.Claw;
 
 /// <summary>
-/// 基于 Channel 的异步 JSONL 写入器。C# 等价于 Codex 的 mpsc channel + rollout_writer。
-///
-/// 关键设计：
-/// - FlushAsync 只排空当前缓冲，不关闭 Channel（可重复 Flush）
-/// - DisposeAsync 才真正关闭 Channel（生命周期终止）
-/// - 这样同一个 Writer 可以跨多次请求复用
+/// 基于 Channel 的异步 Rollout 事件写入器。
+/// 后台循环从 Channel 消费事件并批量写入 SQLite rollout_events 表。
+/// 保留 FlushMarker 模式：FlushAsync 不关闭 Channel，可重复调用。
 /// </summary>
 public sealed class RolloutWriter : IAsyncDisposable
 {
     private readonly Channel<RolloutItem> _channel;
-    private readonly string _filePath;
+    private readonly IDbContextFactory<ClawDbContext> _factory;
+    private readonly string _sessionId;
     private readonly JsonSerializerOptions _jsonOptions = new() { WriteIndented = false };
     private readonly SemaphoreSlim _flushLock = new(1, 1);
     private int _disposed;
     private int _enqueuedCount;
+    private int _seqCounter;
 
-    public string FilePath => _filePath;
+    public string SessionId => _sessionId;
     public int EnqueuedCount => Volatile.Read(ref _enqueuedCount);
 
-    public RolloutWriter(string filePath)
+    public RolloutWriter(IDbContextFactory<ClawDbContext> factory, string sessionId, int startSeq = 0)
     {
-        _filePath = filePath;
+        _factory = factory;
+        _sessionId = sessionId;
+        _seqCounter = startSeq;
         _channel = Channel.CreateBounded<RolloutItem>(new BoundedChannelOptions(256)
         {
             FullMode = BoundedChannelFullMode.Wait,
@@ -48,8 +50,7 @@ public sealed class RolloutWriter : IAsyncDisposable
     }
 
     /// <summary>
-    /// 排空当前缓冲的事件并确保文件写入完成。不关闭 Channel，可重复调用。
-    /// 实现方式：向 Channel 写入一个 flush marker，后台循环遇到 marker 时刷盘。
+    /// 排空当前缓冲的事件并确保写入 SQLite。不关闭 Channel，可重复调用。
     /// </summary>
     public async ValueTask FlushAsync(CancellationToken ct = default)
     {
@@ -58,7 +59,6 @@ public sealed class RolloutWriter : IAsyncDisposable
         await _flushLock.WaitAsync(ct);
         try
         {
-            // 写入一个空的 flush 标记（不会被序列化，只触发刷盘）
             var tcs = new TaskCompletionSource();
             _channel.Writer.TryWrite(new FlushMarkerItem(tcs));
             await tcs.Task.WaitAsync(ct);
@@ -79,32 +79,67 @@ public sealed class RolloutWriter : IAsyncDisposable
 
     private async Task WriteLoopAsync()
     {
-        var dir = Path.GetDirectoryName(_filePath);
-        if (!string.IsNullOrEmpty(dir))
-            Directory.CreateDirectory(dir);
-
-        await using var writer = new StreamWriter(_filePath, append: true, System.Text.Encoding.UTF8)
-        {
-            AutoFlush = false
-        };
+        var batch = new List<RolloutEventRow>();
 
         await foreach (var item in _channel.Reader.ReadAllAsync())
         {
             if (item is FlushMarkerItem marker)
             {
-                await writer.FlushAsync();
+                // 先把积攒的批次写入
+                if (batch.Count > 0)
+                {
+                    await FlushBatchAsync(batch);
+                    batch.Clear();
+                }
                 marker.Complete();
                 continue;
             }
 
-            var json = JsonSerializer.Serialize(item, item.GetType(), _jsonOptions);
-            await writer.WriteLineAsync(json);
+            // 序列化事件
+            var type = item.GetType().Name;
+            var payload = JsonSerializer.Serialize(item, item.GetType(), _jsonOptions);
+            var seq = Interlocked.Increment(ref _seqCounter) - 1;
+            var timestamp = item.Timestamp.ToUnixTimeMilliseconds();
+
+            batch.Add(new RolloutEventRow
+            {
+                SessionId = _sessionId,
+                Seq = seq,
+                Type = type,
+                PayloadJson = payload,
+                Timestamp = timestamp
+            });
+
+            // 批次达到阈值时自动写入
+            if (batch.Count >= 32)
+            {
+                await FlushBatchAsync(batch);
+                batch.Clear();
+            }
         }
 
-        await writer.FlushAsync();
+        // Channel 关闭后，排空剩余批次
+        if (batch.Count > 0)
+        {
+            await FlushBatchAsync(batch);
+        }
     }
 
-    /// <summary>内部使用的 flush 标记项，不会写入文件。</summary>
+    private async Task FlushBatchAsync(List<RolloutEventRow> batch)
+    {
+        try
+        {
+            await using var db = await _factory.CreateDbContextAsync();
+            db.RolloutEvents.AddRange(batch);
+            await db.SaveChangesAsync();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[RolloutWriter] SQLite 批量写入失败: {ex.Message}");
+        }
+    }
+
+    /// <summary>内部使用的 flush 标记项，不会写入数据库。</summary>
     private sealed class FlushMarkerItem(TaskCompletionSource tcs) : RolloutItem
     {
         public void Complete() => tcs.TrySetResult();

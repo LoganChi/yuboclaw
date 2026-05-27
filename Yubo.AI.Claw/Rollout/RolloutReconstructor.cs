@@ -1,25 +1,25 @@
+using Microsoft.EntityFrameworkCore;
+
 namespace Yubo.AI.Claw;
 
 /// <summary>
-/// 从 JSONL Rollout 文件重建 Session 的反向扫描算法。
-/// 参考 Codex 的 rollout_reconstruction.rs：
-/// 1. 反向扫描找到最新 CompactedItem 的 ReplacementHistory 作为基础
-/// 2. 从该点前向 replay 后续 MessageItem
-/// 3. 构建 ChatTurn 列表 → 构建完整 Session
+/// 从 SQLite Rollout 事件重建 Session 的反向扫描算法。
+/// 1. 从 rollout_events 表读取事件
+/// 2. 反向扫描找到最新 CompactedItem 的 ReplacementHistory 作为基础
+/// 3. 从该点前向 replay 后续 MessageItem
+/// 4. 构建 ChatTurn 列表 → 构建完整 Session
 /// </summary>
 public static class RolloutReconstructor
 {
     /// <summary>
-    /// 从 JSONL 文件重建 Session。
+    /// 从 SQLite 事件表重建 Session。
     /// </summary>
-    public static async ValueTask<Session?> ReconstructAsync(string jsonlPath, CancellationToken ct)
+    public static async ValueTask<Session?> ReconstructAsync(
+        IDbContextFactory<ClawDbContext> factory, string sessionId, CancellationToken ct)
     {
-        if (!File.Exists(jsonlPath))
-            return null;
-
         try
         {
-            var items = await RolloutReader.ReadAllAsync(jsonlPath, ct);
+            var items = await RolloutReader.ReadAllAsync(factory, sessionId, ct);
             if (items.Count == 0)
                 return null;
 
@@ -27,7 +27,30 @@ public static class RolloutReconstructor
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[RolloutReconstructor] 重建失败，将回退到 JSON 快照: {ex.Message}");
+            Console.WriteLine($"[RolloutReconstructor] 重建失败: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 从 JSONL 文件重建 Session（兼容旧数据迁移）。
+    /// </summary>
+    public static async ValueTask<Session?> ReconstructFromFileAsync(string jsonlPath, CancellationToken ct)
+    {
+        if (!File.Exists(jsonlPath))
+            return null;
+
+        try
+        {
+            var items = await RolloutReader.ReadAllFromFileAsync(jsonlPath, ct);
+            if (items.Count == 0)
+                return null;
+
+            return ReconstructFromItems(items);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[RolloutReconstructor] 文件重建失败: {ex.Message}");
             return null;
         }
     }

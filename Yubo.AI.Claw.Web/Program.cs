@@ -24,11 +24,24 @@ var openAiOptions = new OpenAIClientOptions { Endpoint = new Uri(llmEndpoint), N
 var chatClient = new OpenAIClient(new ApiKeyCredential(llmApiKey), openAiOptions).GetChatClient(llmModel).AsIChatClient();
 
 // ── Memory ──────────────────────────────────────────────
-var memoryStore = MemoryStoreFactory.Create(new MemoryConfig
+var memoryConfig = new MemoryConfig
 {
     Provider = config["Memory:Provider"] ?? "file",
-    StoragePath = config["Memory:StoragePath"] ?? "./memory"
-});
+    StoragePath = config["Memory:StoragePath"] ?? "./memory",
+    ConnectionString = config["Memory:ConnectionString"]
+};
+var memoryStore = MemoryStoreFactory.Create(memoryConfig);
+
+// ── Rollout（SQLite 事件日志） ──────────────────────────
+var dbFactory = MemoryStoreFactory.CreateDbContextFactory(memoryConfig);
+var rolloutStore = new RolloutStore(dbFactory);
+
+// ── 初始化 SQLite Schema + WAL ──────────────────────────────
+{
+    await using var db = await dbFactory.CreateDbContextAsync(CancellationToken.None);
+    await db.Database.EnsureCreatedAsync(CancellationToken.None);
+    await db.EnableWalModeAsync(CancellationToken.None);
+}
 
 // ── Tooling ─────────────────────────────────────────────
 var toolingConfig = new ToolingConfig
@@ -133,7 +146,6 @@ var runtime = new AgentRuntime(chatClient, tools, enrichedPrompt, [progressHook]
 var turnEngine = new TurnEngine(runtime, goalStore, goalConfig, compactionPolicy, chatClient);
 
 // ── Session 管理器 + Rollout ────────────────────────────
-var rolloutStore = new RolloutStore(config["Memory:StoragePath"] ?? "./memory");
 var sessionManager = new SessionManager(memoryStore, rolloutStore);
 var chatLocks = new ConcurrentDictionary<string, SemaphoreSlim>();
 

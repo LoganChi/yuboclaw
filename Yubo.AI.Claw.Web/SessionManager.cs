@@ -4,8 +4,8 @@ using Yubo.AI.Claw;
 namespace Yubo.AI.Claw.Web;
 
 /// <summary>
-/// Session 管理器。封装内存缓存 + IMemoryStore 持久化 + JSONL Rollout 恢复。
-/// 查找优先级：内存缓存 → JSONL Rollout 重建 → JSON 快照 → 新建。
+/// Session 管理器。封装内存缓存 + IMemoryStore 持久化 + Rollout 事件恢复。
+/// 查找优先级：内存缓存 → Rollout 事件重建 → IMemoryStore → 新建。
 /// </summary>
 public sealed class SessionManager
 {
@@ -20,7 +20,7 @@ public sealed class SessionManager
     }
 
     /// <summary>
-    /// 获取或创建 Session。查找顺序：内存缓存 → JSONL Rollout → JSON 快照 → 新建。
+    /// 获取或创建 Session。查找顺序：内存缓存 → Rollout 事件 → IMemoryStore → 新建。
     /// </summary>
     public async ValueTask<Session> GetOrCreateAsync(
         string sessionId,
@@ -32,22 +32,19 @@ public sealed class SessionManager
         if (_cache.TryGetValue(sessionId, out var cached))
             return cached;
 
-        // 2. JSONL Rollout 重建（优先于 JSON 快照）
-        if (_rolloutStore is not null && _rolloutStore.HasRollout(sessionId))
+        // 2. Rollout 事件重建（优先于 IMemoryStore 快照）
+        if (_rolloutStore is not null)
         {
-            var rolloutPath = _rolloutStore.GetRolloutPath(sessionId);
-            if (rolloutPath is not null)
+            var factory = _rolloutStore.GetDbContextFactory();
+            var reconstructed = await RolloutReconstructor.ReconstructAsync(factory, sessionId, ct);
+            if (reconstructed is not null)
             {
-                var reconstructed = await RolloutReconstructor.ReconstructAsync(rolloutPath, ct);
-                if (reconstructed is not null)
-                {
-                    _cache[sessionId] = reconstructed;
-                    return reconstructed;
-                }
+                _cache[sessionId] = reconstructed;
+                return reconstructed;
             }
         }
 
-        // 3. JSON 快照（兼容旧数据）
+        // 3. IMemoryStore（兼容旧数据和非 SQLite provider）
         var stored = await _store.GetSessionAsync(sessionId, ct);
         if (stored is not null)
         {
@@ -80,7 +77,7 @@ public sealed class SessionManager
     }
 
     /// <summary>
-    /// 尝试加载 Session（缓存 → Rollout → JSON），不创建新 Session。
+    /// 尝试加载 Session（缓存 → Rollout → 存储），不创建新 Session。
     /// </summary>
     public async ValueTask<Session?> TryLoadAsync(string sessionId, CancellationToken ct)
     {
@@ -88,22 +85,19 @@ public sealed class SessionManager
         if (_cache.TryGetValue(sessionId, out var cached))
             return cached;
 
-        // 2. JSONL Rollout 重建
-        if (_rolloutStore is not null && _rolloutStore.HasRollout(sessionId))
+        // 2. Rollout 事件重建
+        if (_rolloutStore is not null)
         {
-            var rolloutPath = _rolloutStore.GetRolloutPath(sessionId);
-            if (rolloutPath is not null)
+            var factory = _rolloutStore.GetDbContextFactory();
+            var reconstructed = await RolloutReconstructor.ReconstructAsync(factory, sessionId, ct);
+            if (reconstructed is not null)
             {
-                var reconstructed = await RolloutReconstructor.ReconstructAsync(rolloutPath, ct);
-                if (reconstructed is not null)
-                {
-                    _cache[sessionId] = reconstructed;
-                    return reconstructed;
-                }
+                _cache[sessionId] = reconstructed;
+                return reconstructed;
             }
         }
 
-        // 3. JSON 快照
+        // 3. IMemoryStore
         var stored = await _store.GetSessionAsync(sessionId, ct);
         if (stored is not null)
         {
@@ -141,17 +135,18 @@ public sealed class SessionManager
         foreach (var id in _cache.Keys)
             ids.Add(id);
 
-        // 2. Rollout 文件
-        if (_rolloutStore is not null)
-        {
-            foreach (var id in _rolloutStore.ListSessionIds())
-                ids.Add(id);
-        }
-
-        // 3. 持久化层
+        // 2. 持久化层（IMemoryStore 已经聚合了所有来源）
         var storeIds = await _store.ListSessionIdsAsync(ct);
         foreach (var id in storeIds)
             ids.Add(id);
+
+        // 3. Rollout 事件（可能有仅有事件、没有 Session 快照的情况）
+        if (_rolloutStore is not null)
+        {
+            var rolloutIds = await _rolloutStore.ListSessionIdsAsync(ct);
+            foreach (var id in rolloutIds)
+                ids.Add(id);
+        }
 
         return ids.ToArray();
     }
