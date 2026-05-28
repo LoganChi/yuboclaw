@@ -92,15 +92,21 @@ public static class ChatStreamEndpoints
                         }
                     }
                 }
-
-                // Turn 结束后持久化 Session + flush rollout
-                await sessionManager.SaveAsync(session, cts.Token);
-                await rolloutWriter.FlushAsync(cts.Token);
             }
             catch (OperationCanceledException) { }
             finally
             {
                 runtime.SetRolloutWriter(null);
+                // 无论正常结束还是中断，都尝试保存当前状态
+                if (session is not null)
+                {
+                    try { await sessionManager.SaveAsync(session, ctx.RequestAborted); }
+                    catch (OperationCanceledException) { }
+                    catch (Exception ex) { Console.WriteLine($"[ChatStream] 保存 session 失败: {ex.Message}"); }
+                }
+                try { await rolloutWriter.FlushAsync(ctx.RequestAborted); }
+                catch (OperationCanceledException) { }
+                catch (Exception ex) { Console.WriteLine($"[ChatStream] flush rollout 失败: {ex.Message}"); }
             }
         });
     }

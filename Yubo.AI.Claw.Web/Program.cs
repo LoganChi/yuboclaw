@@ -1,5 +1,6 @@
 using System.ClientModel;
 using System.Collections.Concurrent;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
 using OpenAI;
 using Yubo.AI.Claw;
@@ -40,6 +41,8 @@ var rolloutStore = new RolloutStore(dbFactory);
 {
     await using var db = await dbFactory.CreateDbContextAsync(CancellationToken.None);
     await db.Database.EnsureCreatedAsync(CancellationToken.None);
+    // 迁移：为已有数据库添加 Title 列
+    try { await db.Database.ExecuteSqlRawAsync("ALTER TABLE Sessions ADD COLUMN Title TEXT NOT NULL DEFAULT ''", CancellationToken.None); } catch { /* 列已存在，忽略 */ }
     await db.EnableWalModeAsync(CancellationToken.None);
 }
 
@@ -177,7 +180,7 @@ if (feishuChannel is not null)
     app.MapFeishuWebhook(feishuChannel, runtime, sessionManager, rolloutStore, chatLocks, onDocCreated);
 
 app.MapChatStream(runtime, turnEngine, goalStore, sessionManager, rolloutStore);
-app.MapSessionApi(sessionManager, tools);
+app.MapSessionApi(sessionManager, tools, goalStore);
 app.MapGoalApi(goalStore);
 
 // ── 应用关闭时清理 Rollout Writers ──────────────────────────

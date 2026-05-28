@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Yubo.AI.Claw;
 
 namespace Yubo.AI.Claw.Web.Endpoints;
@@ -6,7 +7,8 @@ public static class SessionApiEndpoints
 {
     public static void MapSessionApi(this WebApplication app,
         SessionManager sessionManager,
-        List<ITool> tools)
+        List<ITool> tools,
+        GoalStore goalStore)
     {
         // 获取所有 Session（缓存 + 持久化）
         app.MapGet("/api/sessions", async (CancellationToken ct) =>
@@ -16,7 +18,18 @@ public static class SessionApiEndpoints
             foreach (var id in ids)
             {
                 var session = await sessionManager.TryLoadAsync(id, ct);
-                result.Add(new { Id = id, Turns = session?.History.Count ?? 0 });
+                var title = session?.Title;
+                // 如果标题仍为空，尝试从历史自动生成（不修改 session 本身）
+                if (string.IsNullOrEmpty(title) && session is not null)
+                {
+                    var firstUserMsg = session.History.FirstOrDefault(t => t.Role == "user")?.Content;
+                    if (!string.IsNullOrEmpty(firstUserMsg))
+                    {
+                        var oneLine = firstUserMsg.Split('\n')[0].Trim();
+                        title = oneLine.Length <= 50 ? oneLine : oneLine[..50] + "…";
+                    }
+                }
+                result.Add(new { Id = id, Title = title ?? "", Turns = session?.History.Count ?? 0 });
             }
             return result;
         });
@@ -38,6 +51,24 @@ public static class SessionApiEndpoints
             return Results.Ok(history);
         });
 
+        // 更新 Session 标题
+        app.MapPatch("/api/sessions/{id}/title", async (HttpContext ctx, string id, CancellationToken ct) =>
+        {
+            using var reader = new StreamReader(ctx.Request.Body);
+            var body = await reader.ReadToEndAsync(ct);
+            var patch = JsonSerializer.Deserialize<TitlePatch>(body, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            if (patch is null || string.IsNullOrWhiteSpace(patch.Title))
+                return Results.BadRequest(new { Error = "Title is required" });
+
+            var session = await sessionManager.TryLoadAsync(id, ct);
+            if (session is null)
+                return Results.NotFound(new { Error = "Session not found" });
+
+            session.SetTitle(patch.Title.Trim());
+            await sessionManager.SaveAsync(session, ct);
+            return Results.Ok(new { session.Id, session.Title });
+        });
+
         app.MapDelete("/api/sessions/{id}", async (string id, CancellationToken ct) =>
         {
             await sessionManager.DeleteAsync(id, ct);
@@ -53,6 +84,7 @@ public static class SessionApiEndpoints
             return Results.Ok(new
             {
                 session.Id,
+                session.Title,
                 session.TotalInputTokens,
                 session.TotalOutputTokens,
                 HistoryCount = session.History.Count
@@ -60,5 +92,30 @@ public static class SessionApiEndpoints
         });
 
         app.MapGet("/api/tools", () => tools.Select(t => new { t.Name, t.Description }).ToList());
+
+        // 恢复检测：判断 session 是否有可恢复的活跃任务
+        app.MapGet("/api/sessions/{id}/recovery", async (string id, CancellationToken ct) =>
+        {
+            var session = await sessionManager.TryLoadAsync(id, ct);
+            if (session is null)
+                return Results.NotFound(new { Error = "Session not found" });
+
+            Goal? goal = null;
+            try { goal = await goalStore.LoadAsync(session.Id, ct); }
+            catch { /* Goal 加载失败不影响恢复检测 */ }
+
+            var hasActiveGoal = goal is not null && goal.State == GoalState.Active;
+
+            return Results.Ok(new
+            {
+                SessionId = id,
+                HasActiveGoal = hasActiveGoal,
+                GoalDescription = goal?.Description,
+                GoalTurnCount = goal?.Budget?.TurnCount,
+                HistoryCount = session.History.Count
+            });
+        });
     }
+
+    private record TitlePatch(string? Title);
 }
