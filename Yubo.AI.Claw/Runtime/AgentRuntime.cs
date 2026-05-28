@@ -290,14 +290,14 @@ public sealed class AgentRuntime : IAgentRuntime
                     }
 
                     toolResults.Add(new FunctionResultContent(toolCall.CallId, fullResult.ToString()));
-                    yield return AgentStreamEvent.ToolCompleted(toolCall.Name, "success");
+                    yield return AgentStreamEvent.ToolCompleted(toolCall.Name, "success", fullResult.ToString());
                 }
                 else
                 {
                     // 普通工具：一次性执行
                     var result = await ExecuteToolAsync(session, toolCall, approvalCallback, ct);
                     toolResults.Add(new FunctionResultContent(toolCall.CallId, result));
-                    yield return AgentStreamEvent.ToolCompleted(toolCall.Name, "success");
+                    yield return AgentStreamEvent.ToolCompleted(toolCall.Name, "success", result);
                 }
             }
 
