@@ -1,0 +1,272 @@
+{
+  "total": 44,
+  "passed": 43,
+  "failed": 1,
+  "elapsed_seconds": 23.6,
+  "results": [
+    {
+      "module": "config",
+      "test": "import",
+      "passed": true,
+      "detail": "所有配置类导入成功"
+    },
+    {
+      "module": "config",
+      "test": "init_config",
+      "passed": true,
+      "detail": "Token 设置成功"
+    },
+    {
+      "module": "config",
+      "test": "config_structure",
+      "passed": true,
+      "detail": "所有配置子模块结构正确"
+    },
+    {
+      "module": "config",
+      "test": "market_codes",
+      "passed": true,
+      "detail": "市场指数代码: ['上证指数', '深证成指', '创业板指', '科创50', '沪深300', '中证500', '中证1000']"
+    },
+    {
+      "module": "data_fetcher",
+      "test": "TushareAPI_init",
+      "passed": true,
+      "detail": "API 初始化成功"
+    },
+    {
+      "module": "data_fetcher",
+      "test": "index_daily",
+      "passed": true,
+      "detail": "获取上证指数日线 97 条, 列: ['ts_code', 'trade_date', 'close', 'open', 'high', 'low', 'pre_close', 'change', 'pct_chg', 'vol', 'amount']"
+    },
+    {
+      "module": "data_fetcher",
+      "test": "stock_daily",
+      "passed": true,
+      "detail": "获取贵州茅台日线 97 条"
+    },
+    {
+      "module": "data_fetcher",
+      "test": "daily_basic",
+      "passed": true,
+      "detail": "获取每日指标 19 条"
+    },
+    {
+      "module": "data_fetcher",
+      "test": "stock_basic",
+      "passed": true,
+      "detail": "获取股票列表 5522 只"
+    },
+    {
+      "module": "data_fetcher",
+      "test": "trade_cal",
+      "passed": true,
+      "detail": "获取交易日历 97 个交易日"
+    },
+    {
+      "module": "data_fetcher",
+      "test": "code_convert",
+      "passed": true,
+      "detail": "代码格式转换正确"
+    },
+    {
+      "module": "data_fetcher",
+      "test": "DataFetcher_init",
+      "passed": true,
+      "detail": "DataFetcher 初始化成功"
+    },
+    {
+      "module": "data_fetcher",
+      "test": "get_market_data",
+      "passed": true,
+      "detail": "获取上证指数 153 条数据"
+    },
+    {
+      "module": "data_fetcher",
+      "test": "get_stock_data",
+      "passed": true,
+      "detail": "获取贵州茅台 153 条数据"
+    },
+    {
+      "module": "indicators",
+      "test": "import",
+      "passed": true,
+      "detail": "所有指标函数导入成功"
+    },
+    {
+      "module": "indicators",
+      "test": "data_prep",
+      "passed": true,
+      "detail": "获取 395 条测试数据"
+    },
+    {
+      "module": "indicators",
+      "test": "compute_all",
+      "passed": true,
+      "detail": "所有指标计算成功, 共 41 列, MA5=1305.28, MACD_DIF=-33.312, RSI6=6.3"
+    },
+    {
+      "module": "indicators",
+      "test": "cross_signals",
+      "passed": true,
+      "detail": "金叉信号数: 14, 死叉信号数: 14"
+    },
+    {
+      "module": "market_analyzer",
+      "test": "init",
+      "passed": true,
+      "detail": "MarketAnalyzer 初始化成功"
+    },
+    {
+      "module": "market_analyzer",
+      "test": "analyze_index",
+      "passed": true,
+      "detail": "上证指数分析: close=4152.5686, trend={'trend': '强势牛市', 'trend_enum': <MarketTrend.STRONG_BULL: '强势牛市'>, 'phase': '上升期', 'phase_enum': <MarketPhase.TRENDING_UP: '上升期'>, 'bull_score': 86, 'ret_20d': np.float64(1.45), 'ret_60d': np.float64(0.13), 'above_ma20': np.True_, 'above_ma60': np.True_, 'above_ma120': np.True_}"
+    },
+    {
+      "module": "market_analyzer",
+      "test": "market_overview",
+      "passed": true,
+      "detail": "综合评分: 72.7, 趋势: 强势牛市"
+    },
+    {
+      "module": "market_analyzer",
+      "test": "should_trade",
+      "passed": true,
+      "detail": "score=72.7, action=N/A"
+    },
+    {
+      "module": "strategies",
+      "test": "import",
+      "passed": true,
+      "detail": "所有策略类导入成功"
+    },
+    {
+      "module": "strategies",
+      "test": "data_prep",
+      "passed": true,
+      "detail": "准备 328 条数据"
+    },
+    {
+      "module": "strategies",
+      "test": "strategy_ma_cross",
+      "passed": true,
+      "detail": "MA均线交叉: signal=卖出, score=30.0, reason=MA5 在 MA20 下方; 价格在 MA60 下方"
+    },
+    {
+      "module": "strategies",
+      "test": "strategy_macd",
+      "passed": true,
+      "detail": "MACD策略: signal=卖出, score=25.0, reason=DIF < 0（空头市场）; 绿柱放大"
+    },
+    {
+      "module": "strategies",
+      "test": "strategy_momentum",
+      "passed": true,
+      "detail": "动量策略: signal=卖出, score=35.0, reason=20日动量 -8.8%（负动量）"
+    },
+    {
+      "module": "strategies",
+      "test": "strategy_breakout",
+      "passed": true,
+      "detail": "突破策略: signal=持有, score=50.0, reason=无明显信号"
+    },
+    {
+      "module": "strategies",
+      "test": "strategy_composite",
+      "passed": true,
+      "detail": "组合策略: signal=卖出, score=35.0, reason=[ma_cross]卖出(30); [macd]卖出(25); [momentum]卖出(35); [breakout]"
+    },
+    {
+      "module": "strategies",
+      "test": "strategy_market_linked",
+      "passed": true,
+      "detail": "大盘联动策略: signal=持有, score=40.0"
+    },
+    {
+      "module": "strategies",
+      "test": "list_strategies",
+      "passed": true,
+      "detail": "可用策略: ['ma_cross', 'macd', 'momentum', 'breakout', 'market_linked', 'composite']"
+    },
+    {
+      "module": "risk_manager",
+      "test": "import",
+      "passed": true,
+      "detail": "导入成功"
+    },
+    {
+      "module": "risk_manager",
+      "test": "portfolio_init",
+      "passed": true,
+      "detail": "初始资金: 1,000,000"
+    },
+    {
+      "module": "risk_manager",
+      "test": "buy_stock",
+      "passed": true,
+      "detail": "买入成功, 持仓市值: 180,000, 现金: 820,000"
+    },
+    {
+      "module": "risk_manager",
+      "test": "update_price",
+      "passed": true,
+      "detail": "更新后价格: 1850.0, 盈亏: 2.78%"
+    },
+    {
+      "module": "risk_manager",
+      "test": "sell_stock",
+      "passed": true,
+      "detail": "卖出成功, 盈亏: 5,000"
+    },
+    {
+      "module": "risk_manager",
+      "test": "risk_mgr_init",
+      "passed": true,
+      "detail": "RiskManager 初始化成功"
+    },
+    {
+      "module": "quant_engine",
+      "test": "init",
+      "passed": true,
+      "detail": "QuantEngine 初始化成功, token=True"
+    },
+    {
+      "module": "quant_engine",
+      "test": "analyze_market",
+      "passed": true,
+      "detail": "close=4152.5686, trend={'trend': '强势牛市', 'trend_enum': <MarketTrend.STRONG_BULL: '强势牛市'>, 'phase': '上升期', 'phase_enum': <MarketPhase.TRENDING_UP: '上升期'>, 'bull_score': 86, 'ret_20d': np.float64(1.45), 'ret_60d': np.float64(0.13), 'above_ma20': np.True_, 'above_ma60': np.True_, 'above_ma120': np.True_}"
+    },
+    {
+      "module": "quant_engine",
+      "test": "analyze_stock",
+      "passed": true,
+      "detail": "贵州茅台分析: signal=卖出, score=30"
+    },
+    {
+      "module": "backtest",
+      "test": "init",
+      "passed": true,
+      "detail": "Backtester 初始化成功"
+    },
+    {
+      "module": "backtest",
+      "test": "run_backtest",
+      "passed": true,
+      "detail": "总收益: 2.01%, 最大回撤: -0.37%, 交易次数: 3"
+    },
+    {
+      "module": "stock_screener",
+      "test": "init",
+      "passed": true,
+      "detail": "StockScreener 初始化成功"
+    },
+    {
+      "module": "stock_screener",
+      "test": "screen_technical",
+      "passed": false,
+      "detail": "StockScreener.screen_by_technical() got an unexpected keyword argument 'top_n'"
+    }
+  ]
+}
