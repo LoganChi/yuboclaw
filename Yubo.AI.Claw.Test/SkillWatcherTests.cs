@@ -11,7 +11,7 @@ public class SkillWatcherTests : IAsyncLifetime
         _tempDir = Path.Combine(Path.GetTempPath(), $"skill-watch-test-{Guid.NewGuid():N}");
         Directory.CreateDirectory(_tempDir);
         _reloadLog = [];
-        _watcher = new SkillWatcher(_tempDir, () =>
+        _watcher = new SkillWatcher(_tempDir, null, () =>
         {
             var skills = SkillLoader.LoadFromDirectory(_tempDir);
             _reloadLog.Add(string.Join(",", skills.Select(s => s.Name)));

@@ -1,0 +1,84 @@
+﻿  1. 审批策略（AskForApproval）—— 用户设定的"互动级别"
+
+  定义在 codex-rs/protocol/src/protocol.rs:764，有五种模式：
+
+  | 策略          | 行为                                                             |
+  |---------------|------------------------------------------------------------------|
+  | UnlessTrusted | 默认保守模式。只有"已知安全且只读"的命令自动批准，其 他一律问用户 |
+  | OnRequest     | 模型自己决定要不要请求批准（默认值）                             |
+  | OnFailure     | 先自动执行，失败了再问用户要不要脱离沙盒重试（已废弃 ）           |
+  | Never         | 全自动，从不问用户                                               |
+  | Granular(...) | 细粒度控制：分别控制 shell 审批、规则审批、skill 审批等开关      |
+
+  2. 具体命令要不要审批—— ExecApprovalRequirement
+
+  每个工具调用都会计算出一个 ExecApprovalRequirement（codex-rs/core/src/tools/sandboxing.rs:160）：                                               
+
+  ExecApprovalRequirement
+  ├── Skip           → 不需要审批，直接执行
+  ├── NeedsApproval  → 需要审批（附带原因和建议的规则修正）
+  └── Forbidden      → 禁止执行（比如 Granular 配置关闭了某类审批）
+
+  判断逻辑在 default_exec_approval_requirement()（sandboxing.rs:202）：
+
+  - Never / OnFailure → 直接 Skip，不问用户
+  - OnRequest / Granular → 如果文件系统沙盒是 Restricted 就 NeedsApproval
+  - UnlessTrusted → 一律 NeedsApproval
+
+  3. Orchestrator —— 审批执行的主循环
+
+  codex-rs/core/src/tools/orchestrator.rs:128 的 run() 方法是这个流程的核心：
+
+  1. 计算审批需求 (ExecApprovalRequirement)
+     ├── Skip       → 跳过审批，直接执行
+     ├── Forbidden  → 直接返回拒绝错误
+     └── NeedsApproval → 进入审批流程 ↓
+
+  2. 审批流程 (request_approval)
+     ├── 先查 PermissionRequest hooks（用户预配置的自动规则）
+     │   ├── Allow  → 自动通过，不问用户
+     │   ├── Deny   → 自动拒绝，不问用户
+     │   └── None   → 没有匹配的 hook，继续 ↓
+     ├── 如果配置了 Guardian（自动审查器）→ 发给 Guardian 审核
+     └── 否则 → 发给用户审批 ↓
+
+  3. 用户审批 (request_command_approval)
+     ├── 创建 oneshot channel（异步等待通道）
+     ├── 发送 ExecApprovalRequest 事件到前端（TUI / IDE）
+     ├── await 等待用户响应
+     └── 返回 ReviewDecision (Approved / Denied / Abort / TimedOut)
+
+  4. 执行
+     ├── 沙盒内执行（首次尝试）
+     ├── 如果沙盒失败且用户已批准升级 → 脱离沙盒重试
+     └── 返回结果
+
+  4. 真正"等用户"的那行代码
+
+  最关键的就是 session/mod.rs:2063：
+
+  // 发送审批请求事件到前端
+  self.send_event(turn_context, event).await;
+  // 在这里阻塞等待用户的响应
+  rx_approve.await.unwrap_or(ReviewDecision::Abort)
+
+  这是一个oneshot channel——代码发出事件后就在这里挂起，直到前端（TUI 或 IDE 插件）把用户的决定通过 channel 回传。如果用户超时不响应，默认返回 Abort。                                                                      
+
+  5. 前端（TUI）侧怎么呈现审批
+
+  codex-rs/tui/src/bottom_pane/approval_overlay.rs 和 codex-rs/tui/src/history_cell/approvals.rs 负责在终端中渲染审批弹窗，显示命令内容、工作目录 、原因等，并提供批准/拒绝/修改策略等操作。
+
+  总结：一个完整例子
+
+  假设用户以 codex --approval-mode suggest（即 OnRequest）启动：
+
+  1. 模型发出 shell 工具调用：rm -rf node_modules
+  2. default_exec_approval_requirement() 判定 NeedsApproval（因为文件系统受限）
+  3. request_approval() 先查 hooks，没匹配
+  4. 调用 request_command_approval()，发送 ExecApprovalRequest 事件
+  5. TUI 弹出审批弹窗，显示 "rm -rf node_modules"
+  6. 用户按 Y 批准 → rx_approve 收到 Approved → 执行命令
+  7. 用户按 N 拒绝 → 收到 Denied → 返回错误给模型，模型看到失败后调整策略
+
+  ---
+  所以回答你的核心问题：Codex 并不是"知道"什么时候要互动，而是用户通过审 批策略显式配置了互动级别，系统再根据每个工具调用的风险评估决定是否暂停等 用户。 这个暂停通过 async channel 实现——发出事件就挂起，用户回应才继续。

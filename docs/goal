@@ -1,145 +1,203 @@
-一、核心机制：自动续期的 Turn 循环
+  工具协同调用的完整机制
 
-  这个系统的本质不是让"一次调用"跑很久，而是通过 Turn 自动续期 机制，让 AI 在多个回合之间无缝衔接工作。
+  你的问题本质是：Goal 创建后，模型怎么知道该调哪些工具、按什么顺序调、怎么串起来的？
 
-  ──────────────────────────────────────────────────────
-  Yubo.AI.Claw 的实现（基于 Codex goals.rs 设计参考）
-  ──────────────────────────────────────────────────────
+  答案是：模型自己决定，代码只负责执行和路由。 但这个"模型自己决定"不是瞎猜的，它受到三层约束：
 
-  Turn 结束 → 检查 Goal 是否 Active → 自动创建新 Turn → 注入 continuation prompt → AI 继续工作
+  第 1 层：模型能看到的工具列表（built_tools）
 
-  实际代码路径：
-  1. SSE 端点（Program.cs）收到消息
-  2. 检查 GoalStore 是否有 Active 的 Goal
-     - 无 Goal → 普通模式，走 AgentRuntime.RunStreamingAsync
-     - 有 Goal → Goal 模式，走 TurnEngine.RunStreamingAsync
-  3. AI 在普通模式中调用 create_goal → SSE 端点检测到 tool_completed 事件
-     → 抑制普通模式的 Complete 事件 → 自动衔接 TurnEngine 续期
-  4. TurnEngine 内部 while 循环：
-     a. 构建 ContinuationPrompt 追加到 system prompt（通过 systemPromptSuffix 参数，不修改全局 prompt）
-     b. 调用 AgentRuntime.RunStreamingAsync（一个 Turn = 一次完整的 RunAsync 调用，含多轮工具调用）
-     c. 记录 Token 消耗到 GoalBudget
-     d. 评估 Goal 状态 → 决定续期/收尾/停止
-     e. 续期时构造续期消息，回到步骤 a
+  每次 Turn 开始时，built_tools()（turn.rs:1052）构建一个 ToolRouter，包 含模型本次 Turn 能调用的所有工具：
 
-  所以用户看到的是 AI 一直在跑，实际上是 TurnEngine 在自动串联多个 Turn。
+  ToolRouter 组成:
+  ├── 核心工具（Core Tools）
+  │   ├── shell / unified_exec       ← 执行 shell 命令
+  │   ├── read_file                  ← 读文件
+  │   ├── write_file / apply_patch   ← 写文件
+  │   ├── list_directory             ← 列目录
+  │   ├── search                     ← 搜索代码
+  │   ├── update_plan                ← Plan 模式下更新计划
+  │   └── spawn_agent                ← 创建子 agent
+  │
+  ├── Extension 工具（Extension Tools）
+  │   ├── create_goal / get_goal / update_goal   ← Goal 扩展
+  │   └── 其他 Extension 注册的工具
+  │
+  ├── MCP 工具（MCP Server 提供的工具）
+  │   └── 来自 .mcp.json 配置的外部工具服务器
+  │
+  ├── Dynamic 工具（动态工具）
+  │   └── 模型运行时发现的工具（如 tool_search）
+  │
+  └── Discoverable 工具（可发现工具）
+      └── 来自 App Connectors 的工具建议
 
-  二、三个核心 Prompt 模板
+  这些工具的 spec（JSON Schema 描述）被发送给模型。模型根据 spec 里的 name + description + parameters 来决定调哪个。                              
 
-  实际代码位于 Prompts/ 目录，通过 systemPromptSuffix 参数注入到 AgentRuntime，
-  追加到 system prompt 末尾。不伪装为 user 消息（避免多模型兼容性问题）。
+  第 2 层：Sampling Request Loop（模型-工具循环）
 
-  1. ContinuationPrompt.cs — 每个 Turn 注入
-     - 告诉 AI 正在执行长期目标，当前第 N 个 Turn
-     - 不缩减目标范围
-     - 粗糙中间状态可接受，但最终必须完成全部要求
-     - 基于实际文件状态工作，不依赖记忆
-     - 完成后必须调用 update_goal(status=complete)
-     - 完成审计极度严格
+  run_turn 里的核心循环（turn.rs:239）：
 
-  2. BudgetLimitPrompt.cs — 预算耗尽时注入（最后一次 Turn）
-     - 不开始新工作
-     - 尽快收尾，总结进度
-     - 调用 update_goal(status=complete, summary=进度总结)
+  loop {
+      // 1. 排水 pending input（用户中途输入 / goal 续期 prompt）
+      pending_input = drain_pending_input()
 
-  3. ObjectiveUpdatedPrompt.cs — 用户修改目标时注入
-     - 新目标取代旧目标
-     - 放弃只服务于旧目标的工作
+      // 2. 构建发送给模型的内容
+      sampling_input = clone_history()
 
-  三、状态机：5 种状态的流转
+      // 3. 发给模型，接收流式响应
+      output = run_sampling_request(sampling_input)
+          → try_run_sampling_request()
+              → client_session.stream(prompt)   // 发 API 请求
+              → loop {
+                  // 接收流式事件
+                  match event:
+                      OutputItemAdded → 记录正在生成的 item
+                      OutputItemDone  → 处理完成的 item
+              }
 
-  ┌──────────────────────────────────────────┐
-  │  Active  ⇄  Paused   （用户手动暂停/恢复）│
-  │    ↓                                     │
-  │  Blocked      （连续 N 次相同阻塞，N 可配）│
-  │    ↓                                     │
-  │  BudgetLimited  （Token 预算耗尽）        │
-  │    ↓                                     │
-  │  Complete     （AI 调用 update_goal 声明）│
-  └──────────────────────────────────────────┘
+      // 4. 处理模型输出
+      if 模型输出了 FunctionCall:
+          → handle_output_item_done()
+          → build_tool_call()          解析为 ToolCall
+          → tool_runtime.handle_tool_call()   异步执行工具
+          → needs_follow_up = true     标记需要再问模型
+          → 把 tool_future 加入 in_flight 队列
 
-  实现代码：
-  - Models/GoalState.cs — 枚举定义
-  - Models/Goal.cs — Goal 模型（含 RecentFailureSignatures 阻塞检测列表）
-  - TurnEngine.EvaluateTurn() — 状态评估 + 阻塞检测
-  - TurnEngine.CheckBlocked() — 连续 N 次相同签名触发 Blocked
+      if 模型输出了 assistant message:
+          → 记录为 TurnItem::AgentMessage
+          → last_agent_message = message
+          → needs_follow_up = false
 
-  状态转换触发方：
-  | 转换              | 触发者            | 实现             |
-  |-------------------|-------------------|------------------|
-  | → Active          | create_goal       | CreateGoalTool   |
-  | Active → Complete | update_goal       | UpdateGoalTool   |
-  | Active → Blocked  | update_goal 或自动 | UpdateGoalTool / TurnEngine |
-  | Active → Paused   | 用户 API          | POST /api/goal/{id}/pause |
-  | Paused → Active   | 用户 API          | POST /api/goal/{id}/resume |
-  | Active → BudgetLimited | Token 预算耗尽  | TurnEngine 自动  |
-
-  Blocked 恢复时自动清除 RecentFailureSignatures。
-
-  四、双层会计系统
-
-  实现代码：Models/GoalBudget.cs
-
-  | 层面          | 追踪内容                      | 作用                     |
-  |---------------|-------------------------------|--------------------------|
-  | Turn 层       | 每次 Turn 的 token 使用量增量 | (input - inputBefore) + (output - outputBefore) |
-  | Wall Clock 层 | 实际经过的秒数（可选）        | WallClockLimit 超时检查  |
-
-  Token 计算：delta = session input delta + session output delta
-  缓存 Token 不单独处理（由模型 API 层面区分）。
-
-  线程安全：Goal 状态变更加 lock(goal)，包括 Budget.RecordTurn、State 变更。
-
-  五、三个 Goal 工具
-
-  | 工具        | 文件              | 功能                                   |
-  |-------------|-------------------|----------------------------------------|
-  | create_goal | CreateGoalTool.cs | 创建目标，每个 Session 只能有一个      |
-  | get_goal    | GetGoalTool.cs    | 获取当前目标状态、进度、预算消耗       |
-  | update_goal | UpdateGoalTool.cs | AI 声明 complete/blocked              |
-
-  持久化：Goals/GoalStore.cs，基于 IMemoryStore Note 系统，key = goal:{sessionId}。
-  内存缓存（ConcurrentDictionary）+ 文件持久化。
-
-  六、普通模式 vs Goal 模式
-
-  |             | 普通模式（默认）              | Goal 模式（create_goal 后激活）       |
-  |-------------|-------------------------------|----------------------------------------|
-  | 触发条件    | 无 Goal                       | AI 调用 create_goal 或已有 Active Goal |
-  | 运行方式    | AgentRuntime 直接运行          | TurnEngine 包装，自动续期              |
-  | 停止条件    | maxIterations 用完             | Goal Complete/Blocked/BudgetLimited/MaxTurns |
-  | Token 追踪  | Session 级简单累加            | GoalBudget 级精细追踪                  |
-  | 收尾方式    | 返回文本或 "[max iterations exceeded]" | BudgetLimitPrompt 优雅收尾            |
-
-  七、SSE 事件流
-
-  Goal 模式下的事件类型：
-  | 事件类型              | 含义                                 |
-  |-----------------------|--------------------------------------|
-  | text_delta            | AI 文本输出片段                      |
-  | tool_started          | 工具调用开始                         |
-  | tool_delta            | 流式工具输出片段                     |
-  | tool_completed        | 工具调用完成                         |
-  | complete              | 普通/Goal 模式一轮结束               |
-  | limit_reached         | 达到 max iterations 或 token budget  |
-  | goal_turn_completed   | Goal 模式全部 Turn 完成              |
-
-  普通→Goal 自动衔接时，普通模式的 Complete/LimitReached 事件被抑制，
-  由 TurnEngine 的 GoalTurnCompleted 作为最终终止信号。
-
-  八、配置项
-
-  ```json
-  {
-    "Goal": {
-      "MaxTurns": 100,            // 硬性 Turn 上限（安全网）
-      "DefaultBudgetTokens": null // 默认 Token 预算，null = 无限制
-    }
+      // 5. 判断是否继续循环
+      if !needs_follow_up && !has_pending_input:
+          break   // Turn 结束
   }
-  ```
 
-  GoalConfig：
-  - MaxTurns: 硬性上限，默认 100
-  - BlockedThreshold: 阻塞阈值，默认 3
-  - DefaultBudgetTokens: 默认预算，可被 create_goal 的 budget_tokens 覆盖
-  - ProgressReportInterval: 进度报告间隔，默认 5 Turn
+  关键：needs_follow_up 决定了循环是否继续。只要模型输出了 FunctionCall，这个 flag 就是 true，模型会在下一轮循环里看到工具执行结果。
+
+  第 3 层：工具执行和结果返回（tool_runtime.handle_tool_call）
+
+  当模型输出一个 FunctionCall 时：
+
+  模型输出: FunctionCall { name: "shell", arguments: '{"command": "npm test"}' }
+    │
+    ▼
+  handle_output_item_done()              // stream_events_utils.rs:343
+    → build_tool_call(item)              // 解析 ResponseItem → ToolCall
+    → record_completed_response_item()   // 记录到对话历史
+    → tool_runtime.handle_tool_call(call) // 异步执行
+        │
+        ▼
+    ToolCallRuntime::handle_tool_call()  // 实际执行工具
+      → router.dispatch(call)            // 找到对应的 ToolExecutor
+      → executor.handle(call)            // 执行工具逻辑
+        │
+        │  例如 shell 工具:
+        │  → 创建 sandbox 进程
+        │  → 执行命令
+        │  → 收集 stdout/stderr
+        │
+        ▼
+      → 返回 FunctionCallOutput { output: "..." }
+
+    → 结果记录到对话历史
+    → goal_runtime_apply(ToolCompleted)   // Goal 会计
+    → needs_follow_up = true              // 下一轮循环模型能看到结果
+
+  完整的协同调用示例
+
+  假设用户说："帮我实现一个 TODO 应用并写测试"，Goal 被创建后：
+
+  ┌──────────────────────────────────────────────────────────────┐
+  │ Sampling Request 1                                            │
+  │                                                                │
+  │ 模型收到:                                                      │
+  │   [system] 模型指令 (model_instructions template)             │
+  │   [developer] Skill/Plugin 注入                                │
+  │   [user] <goal_context> continuation prompt                   │
+  │          "Objective: 实现 TODO 应用并写测试"                   │
+  │          "Token budget: 50000, used: 1200, remaining: 48800"  │
+  │                                                                │
+  │ 模型思考: 需要先创建项目结构                                    │
+  │ 模型输出: FunctionCall { name: "shell", args: "mkdir -p src" }│
+  ├──────────────────────────────────────────────────────────────┤
+  │ 工具执行: shell("mkdir -p src")                                │
+  │   → 执行成功                                                   │
+  │   → Goal 会计: tokens_used += 800                             │
+  │   → 记录到历史: FunctionCallOutput { output: "" }              │
+  ├──────────────────────────────────────────────────────────────┤
+  │ Sampling Request 2（模型看到工具结果后继续）                    │
+  │                                                                │
+  │ 模型收到:                                                      │
+  │   [之前的所有对话历史]                                          │
+  │   [assistant] FunctionCall { shell, "mkdir -p src" }           │
+  │   [tool] FunctionCallOutput { "" }                             │
+  │                                                                │
+  │ 模型思考: 需要写源代码                                         │
+  │ 模型输出: FunctionCall { name: "write_file",                   │
+  │           args: "src/todo.rs, ..." }                           │
+  ├──────────────────────────────────────────────────────────────┤
+  │ 工具执行: write_file("src/todo.rs", ...)                       │
+  │   → 写入文件                                                   │
+  │   → Goal 会计: tokens_used += 1500                            │
+  ├──────────────────────────────────────────────────────────────┤
+  │ Sampling Request 3                                             │
+  │                                                                │
+  │ 模型思考: 还需要写测试                                         │
+  │ 模型输出: FunctionCall { name: "write_file",                   │
+  │           args: "src/todo_test.rs, ..." }                      │
+  ├──────────────────────────────────────────────────────────────┤
+  │ 工具执行: write_file("src/todo_test.rs", ...)                  │
+  ├──────────────────────────────────────────────────────────────┤
+  │ Sampling Request 4                                             │
+  │                                                                │
+  │ 模型思考: 需要运行测试验证                                      │
+  │ 模型输出: FunctionCall { name: "shell", args: "cargo test" }  │
+  ├──────────────────────────────────────────────────────────────┤
+  │ 工具执行: shell("cargo test")                                  │
+  │   → 测试全部通过                                               │
+  │   → Goal 会计: tokens_used += 3000                            │
+  ├──────────────────────────────────────────────────────────────┤
+  │ Sampling Request 5                                             │
+  │                                                                │
+  │ 模型思考: Completion Audit                                     │
+  │   ✓ 代码已写: src/todo.rs                                      │
+  │   ✓ 测试已写: src/todo_test.rs                                 │
+  │   ✓ 测试通过: cargo test 成功                                  │
+  │                                                                │
+  │ 模型输出: FunctionCall { name: "update_goal",                  │
+  │           args: '{"status": "complete"}' }                     │
+  ├──────────────────────────────────────────────────────────────┤
+  │ 工具执行: update_goal(status="complete")                       │
+  │   → DB: status = Complete                                      │
+  │   → Goal 会计: 最终结算                                        │
+  ├──────────────────────────────────────────────────────────────┤
+  │ Sampling Request 6                                             │
+  │                                                                │
+  │ 模型输出: AssistantMessage "功能实现完毕，测试全部通过"         │
+  │                                                                │
+  │ needs_follow_up = false → Turn 结束                            │
+  │ MaybeContinueIfIdle → goal Complete → 不续期                   │
+  └──────────────────────────────────────────────────────────────┘
+
+  工具之间的协同方式
+
+  关键认知：工具之间不直接通信。它们的协同方式是：
+
+  工具 A 的输出 → 写入对话历史 → 模型看到历史 → 模型决定调工具 B
+
+  模型是唯一的"调度器"。每个工具只做一件事、返回结果，模型根据所有历史上 下文决定下一步。
+
+  但有一个例外：in_flight 队列允许工具并行执行。如果模型在一次响应中输出 多个 FunctionCall，它们会被同时执行：
+
+  模型输出:
+    FunctionCall { shell, "npm install" }
+    FunctionCall { read_file, "package.json" }
+
+  → 两个工具同时执行
+  → 两个结果都写入历史
+  → 下一轮 Sampling Request 模型看到两个结果
+
+  并行条件：tool_supports_parallel() 检查工具是否支持并行。不是所有工具都能并行（比如写文件通常不能）。
+
+  这就是整个工具协同机制。模型是调度中心，工具是无状态的执行单元，对话历 史是它们之间唯一的通信通道。

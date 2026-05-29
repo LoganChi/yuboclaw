@@ -139,7 +139,7 @@ public class SkillTests
             }
         };
 
-        var prompt = SkillPromptBuilder.BuildPrompt("You are a helpful assistant.", skills);
+        var prompt = SkillPromptBuilder.BuildPrompt("You are a helpful assistant.", [], skills);
 
         Assert.Contains("You are a helpful assistant", prompt);
         Assert.Contains("translator", prompt);
@@ -150,7 +150,7 @@ public class SkillTests
     [Fact]
     public void SkillPromptBuilder_NoSkills_ReturnsBasePrompt()
     {
-        var prompt = SkillPromptBuilder.BuildPrompt("Base prompt.", []);
+        var prompt = SkillPromptBuilder.BuildPrompt("Base prompt.", [], (IReadOnlyList<SkillDefinition>)[]);
         Assert.Equal("Base prompt.", prompt);
     }
 
@@ -168,7 +168,7 @@ public class SkillTests
             }
         };
 
-        var prompt = SkillPromptBuilder.BuildPrompt(null, skills);
+        var prompt = SkillPromptBuilder.BuildPrompt(null, [], skills);
         Assert.Contains("test", prompt);
         Assert.DoesNotContain("null", prompt);
     }

@@ -11,6 +11,10 @@ public sealed class Session
     public string Id { get; }
     public string ChannelId { get; }
     public string SenderId { get; }
+
+    /// <summary>会话标题。为空时由 <see cref="TryAutoTitle"/> 自动从首条用户消息生成。</summary>
+    public string Title { get; private set; } = "";
+
     public IReadOnlyList<ChatTurn> History
     {
         get
@@ -26,19 +30,19 @@ public sealed class Session
     public int LastKnownContextTokens => Volatile.Read(ref _lastKnownContextTokens);
 
     public Session(string channelId, string senderId)
-        : this(Guid.NewGuid().ToString("N"), channelId, senderId, 0, 0, 0, []) { }
+        : this(Guid.NewGuid().ToString("N"), channelId, senderId, 0, 0, 0, [], "") { }
 
     /// <summary>使用指定 ID 创建 Session（用于持久化恢复和外部 ID 映射）。</summary>
     public static Session WithId(string id, string channelId, string senderId)
-        => new(id, channelId, senderId, 0, 0, 0, []);
+        => new(id, channelId, senderId, 0, 0, 0, [], "");
 
     /// <summary>从 Rollout 重建 Session（带历史和元数据）。</summary>
     internal static Session FromRollout(string id, string channelId, string senderId,
         int totalInputTokens, int totalOutputTokens, int lastKnownContextTokens, List<ChatTurn> history)
-        => new(id, channelId, senderId, totalInputTokens, totalOutputTokens, lastKnownContextTokens, history);
+        => new(id, channelId, senderId, totalInputTokens, totalOutputTokens, lastKnownContextTokens, history, "");
 
     private Session(string id, string channelId, string senderId,
-        int totalInputTokens, int totalOutputTokens, int lastKnownContextTokens, List<ChatTurn> history)
+        int totalInputTokens, int totalOutputTokens, int lastKnownContextTokens, List<ChatTurn> history, string title)
     {
         Id = id;
         ChannelId = channelId;
@@ -47,6 +51,7 @@ public sealed class Session
         _totalOutputTokens = totalOutputTokens;
         _lastKnownContextTokens = lastKnownContextTokens;
         _history = history;
+        Title = title;
     }
 
     public void AddTokenUsage(int inputTokens, int outputTokens)
@@ -74,6 +79,23 @@ public sealed class Session
     /// <summary>更新 API 返回的活跃上下文 token 数。</summary>
     public void UpdateContextTokens(int tokens)
         => Volatile.Write(ref _lastKnownContextTokens, tokens);
+
+    /// <summary>从首条用户消息自动生成标题（截断到 50 字符）。仅当 Title 为空时生效。</summary>
+    public void TryAutoTitle()
+    {
+        if (!string.IsNullOrEmpty(Title)) return;
+        lock (_historyLock)
+        {
+            var firstUserMsg = _history.FirstOrDefault(t => t.Role == "user")?.Content;
+            if (string.IsNullOrEmpty(firstUserMsg)) return;
+            // 去掉换行，取第一行或前 50 字符
+            var oneLine = firstUserMsg.Split('\n')[0].Trim();
+            Title = oneLine.Length <= 50 ? oneLine : oneLine[..50] + "…";
+        }
+    }
+
+    /// <summary>手动设置会话标题。</summary>
+    public void SetTitle(string title) => Title = title;
 
     /// <summary>替换整个历史记录（压缩后调用）。</summary>
     public void ReplaceHistory(List<ChatTurn> newHistory)
@@ -103,6 +125,7 @@ public sealed class Session
                 Id = Id,
                 ChannelId = ChannelId,
                 SenderId = SenderId,
+                Title = Title,
                 TotalInputTokens = _totalInputTokens,
                 TotalOutputTokens = _totalOutputTokens,
                 LastKnownContextTokens = _lastKnownContextTokens,
@@ -120,8 +143,9 @@ public sealed class Session
     internal static Session FromDto(SessionDto dto)
     {
         var history = dto.History.Select(ChatTurn.FromDto).ToList();
-        return new Session(dto.Id, dto.ChannelId, dto.SenderId,
+        var session = new Session(dto.Id, dto.ChannelId, dto.SenderId,
             dto.TotalInputTokens, dto.TotalOutputTokens,
-            dto.LastKnownContextTokens, history);
+            dto.LastKnownContextTokens, history, dto.Title ?? "");
+        return session;
     }
 }

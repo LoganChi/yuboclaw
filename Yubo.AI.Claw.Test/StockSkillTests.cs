@@ -157,7 +157,7 @@ public class StockSkillTests
         var skill = SkillLoader.ParseSkillContent(skillContent, "/skills/stock")!;
 
         var skills = new List<SkillDefinition> { skill };
-        var prompt = SkillPromptBuilder.BuildPrompt("你是一个有用的AI助手。", skills);
+        var prompt = SkillPromptBuilder.BuildPrompt("你是一个有用的AI助手。", [], skills);
 
         Assert.Contains("stock-data", prompt);
         Assert.Contains("qt.gtimg.cn", prompt);
@@ -182,7 +182,7 @@ public class StockSkillTests
             stockSkill
         };
 
-        var prompt = SkillPromptBuilder.BuildPrompt("You are helpful.", skills);
+        var prompt = SkillPromptBuilder.BuildPrompt("You are helpful.", [], skills);
 
         Assert.Contains("code-review", prompt);
         Assert.Contains("stock-data", prompt);

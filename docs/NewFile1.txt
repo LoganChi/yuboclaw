@@ -1,0 +1,239 @@
+﻿      1 -# Yubo.AI.Claw 待开发功能清单
+      2 -
+      3 -> 本清单基于当前代码现状整理，不直接沿用已过时的 `tdd-plan.md`。
+      4 -> 目标是区分「已经完成」「已部分完成待深化」「真正待开发」，方便后续排期。
+      5 -
+      6 ----
+      7 -
+      8 -## 已确认不再列为待开发
+      9 -
+     10 -以下能力在当前代码中已经具备基础实现，不应继续作为“待开发”排期：
+     11 -
+     12 -- `System Prompt`
+     13 -- `AgentRuntime.RunStreamingAsync`
+     14 -- `TurnEngine.RunStreamingAsync`
+     15 -- `Tool Hook`
+     16 -- `Tool Governance`
+     17 -- `History Trim`
+     18 -- `Circuit Breaker`
+     19 -- `Token Budget`
+     20 -- Goal 模式基础续期
+     21 -- 多工具并行执行
+     22 -
+     23 -涉及代码：
+     24 -
+     25 -- `Runtime/AgentRuntime.cs`
+     26 -- `Runtime/TurnEngine.cs`
+     27 -- `Models/AgentStreamEvent.cs`
+     28 -
+     29 ----
+     30 -
+     31 -## P0：优先开发
+     32 -
+     33 -### 1. `ask_user` 前后端闭环
+     34 -
+     35 -现状：
+     36 -
+     37 -- `AskUserTool`、`AskUserModels`、`AgentStreamEvent.ask_user` 已存在
+     38 -- `samples/GoalDemo` 里有 Console 版交互
+     39 -- Web 端未形成完整闭环
+     40 -
+     41 -当前缺口：
+     42 -
+     43 -- Runtime 没有稳定产出 `ask_user` 事件的完整链路
+     44 -- Web SSE 没有承接“用户选择/输入 -> 回注运行时 -> 继续执行”的机制
+     45 -- Desktop/Web 前端都还不能把它作为正式 AI 交互能力使用
+     46 -
+     47 -涉及模块：
+     48 -
+     49 -- `Tools/AskUserTool.cs`
+     50 -- `Models/AskUserModels.cs`
+     51 -- `Models/AgentStreamEvent.cs`
+     52 -- `Runtime/AgentRuntime.cs`
+     53 -- `Yubo.AI.Claw.Web/Endpoints/ChatStream.cs`
+     54 -- 客户端前端项目
+     55 -
+     56 -验收建议：
+     57 -
+     58 -- AI 调用 `ask_user` 时前端能渲染问题和选项
+     59 -- 用户完成选择后能回传答案
+     60 -- Agent 能基于真实回答继续后续推理，而不是终止当前轮
+     61 -
+     62 -### 2. 流式事件在客户端完整落地
+     63 -
+     64 -现状：
+     65 -
+     66 -- `goal_turn_completed` 已在 `TurnEngine` 中发出
+     67 -- Web 控制台当前只处理 `text_delta`、`tool_started`、`tool_completed`、`error`、`complete`
+     68 -
+     69 -当前缺口：
+     70 -
+     71 -- `goal_turn_completed` 未在 Web UI 中展示
+     72 -- `ask_user` 未消费
+     73 -- 高级事件缺少统一的状态展示设计
+     74 -
+     75 -涉及模块：
+     76 -
+     77 -- `Runtime/TurnEngine.cs`
+     78 -- `Yubo.AI.Claw.Web/wwwroot/index.html`
+     79 -- Desktop 前端项目
+     80 -
+     81 -验收建议：
+     82 -
+     83 -- 统一消费 `text_delta / tool_started / tool_completed / ask_user / goal_turn_completed / limi
+         t_reached`
+     84 -- Goal 模式用户能感知“当前轮结束”“等待确认”“预算/限制触发”
+     85 -
+     86 ----
+     87 -
+     88 -## P1：已部分完成，建议深化
+     89 -
+     90 -### 3. `progress_report` 与 `compaction_completed` 真实产出
+     91 -
+     92 -现状：
+     93 -
+     94 -- 事件工厂已定义在 `AgentStreamEvent`
+     95 -- 当前仓库中未看到稳定产出这些事件的主流程
+     96 -
+     97 -当前缺口：
+     98 -
+     99 -- 缺少真正的事件发射点
+    100 -- 客户端没有对应展示
+    101 -- 用户无法观察上下文压缩和目标推进进度
+    102 -
+    103 -涉及模块：
+    104 -
+    105 -- `Models/AgentStreamEvent.cs`
+    106 -- `Runtime/AgentRuntime.cs`
+    107 -- `Runtime/TurnEngine.cs`
+    108 -- 上下文压缩相关模块
+    109 -
+    110 -验收建议：
+    111 -
+    112 -- 压缩发生后发出 `compaction_completed`
+    113 -- Goal 模式关键节点发出 `progress_report`
+    114 -- 前端能以非干扰方式展示这些事件
+    115 -
+    116 -### 4. Goal 模式可观测性与收尾体验
+    117 -
+    118 -现状：
+    119 -
+    120 -- BudgetLimitPrompt、Blocked 检测、MaxTurns 控制都已存在
+    121 -- 但用户侧感知仍偏底层
+    122 -
+    123 -当前缺口：
+    124 -
+    125 -- BudgetLimited、Blocked、MaxTurns 的展示不够清晰
+    126 -- 缺少更结构化的“本轮完成了什么、下一步是什么”反馈
+    127 -
+    128 -涉及模块：
+    129 -
+    130 -- `Runtime/TurnEngine.cs`
+    131 -- `Prompts/BudgetLimitPrompt.cs`
+    132 -- 前端展示层
+    133 -
+    134 -验收建议：
+    135 -
+    136 -- Goal 模式结束时给出结构化总结
+    137 -- 前端能区分正常完成、预算耗尽、阻塞、迭代上限
+    138 -
+    139 -### 5. 文档与现状对齐
+    140 -
+    141 -现状：
+    142 -
+    143 -- `tdd-plan.md` 仍把大量已完成功能列为待实现
+    144 -
+    145 -当前缺口：
+    146 -
+    147 -- 文档会误导后续开发和测试优先级
+    148 -
+    149 -涉及模块：
+    150 -
+    151 -- `doc/tdd-plan.md`
+    152 -- `README.md`
+    153 -- 其他设计文档
+    154 -
+    155 -验收建议：
+    156 -
+    157 -- 明确哪些是已完成
+    158 -- 明确哪些是深化项
+    159 -- 明确哪些才是真正 backlog
+    160 -
+    161 ----
+    162 -
+    163 -## P2：中期可补强
+    164 -
+    165 -### 6. MCP 资源类能力补全
+    166 -
+    167 -现状：
+    168 -
+    169 -- 已有 `McpNativeTool`
+    170 -- 目前更偏“桥接调用工具”
+    171 -
+    172 -当前缺口：
+    173 -
+    174 -- 尚未看到对 MCP resource 的 `list/read/list_templates` 一类能力补齐
+    175 -- 文档里对照 Codex 的资源层能力仍有差距
+    176 -
+    177 -涉及模块：
+    178 -
+    179 -- `Tools/McpNativeTool.cs`
+    180 -- MCP 配置与注册流程
+    181 -
+    182 -### 7. 通道抽象统一接入
+    183 -
+    184 -现状：
+    185 -
+    186 -- `IChannelAdapter` 已定义
+    187 -- Feishu/Web 仍偏具体实现直连
+    188 -
+    189 -当前缺口：
+    190 -
+    191 -- 缺少统一的 Channel 入口模型
+    192 -- 不利于后续接更多前端或协作通道
+    193 -
+    194 -涉及模块：
+    195 -
+    196 -- `Abstractions/IChannelAdapter.cs`
+    197 -- `Channels/FeishuChannel.cs`
+    198 -- Web/桌面端接入层
+    199 -
+    200 -### 8. Feishu 双向事件深化
+    201 -
+    202 -现状：
+    203 -
+    204 -- 已有 Feishu 相关工具和频道基础
+    205 -- 文档明确写了部分能力限制
+    206 -
+    207 -当前缺口：
+    208 -
+    209 -- Feishu 侧事件订阅和更完整双向交互仍不足
+    210 -- 目前更多是能力暴露，不是完整协作闭环
+    211 -
+    212 -涉及模块：
+    213 -
+    214 -- `Channels/FeishuChannel.cs`
+    215 -- `Tools/FeishuTool.cs`
+    216 -- `Tools/FeishuCliTool.cs`
+    217 -- `doc/feishu-lark.md`
+    218 -
+    219 ----
+    220 -
+    221 -## 推荐开发顺序
+    222 -
+    223 -1. `ask_user` 全链路打通
+    224 -2. 流式事件在 Web/Desktop 的统一展示
+    225 -3. `progress_report` / `compaction_completed` 的真实产出
+    226 -4. Goal 模式结构化收尾与可观测性
+    227 -5. MCP resource 能力
+    228 -6. Channel 抽象统一化
+    229 -
+    230 ----
+    231 -
+    232 -## 备注
+    233 -
+    234 -这份清单的核心原则是：
+    235 -
+    236 -- 不把已完成的运行时基础能力继续当成 backlog
+    237 -- 优先补齐 AI 流程上的真实断点
+    238 -- 优先补齐用户真正能感知到的交互闭环

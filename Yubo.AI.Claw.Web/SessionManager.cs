@@ -39,6 +39,8 @@ public sealed class SessionManager
             var reconstructed = await RolloutReconstructor.ReconstructAsync(factory, sessionId, ct);
             if (reconstructed is not null)
             {
+                // 从存储层补回 Title（Rollout 不含标题字段）
+                await PatchTitleFromStoreAsync(reconstructed, ct);
                 _cache[sessionId] = reconstructed;
                 return reconstructed;
             }
@@ -59,10 +61,11 @@ public sealed class SessionManager
     }
 
     /// <summary>
-    /// 持久化 Session（更新缓存 + 写入存储）。
+    /// 持久化 Session（自动生成标题 + 更新缓存 + 写入存储）。
     /// </summary>
     public async ValueTask SaveAsync(Session session, CancellationToken ct)
     {
+        session.TryAutoTitle();
         _cache[session.Id] = session;
         await _store.SaveSessionAsync(session, ct);
     }
@@ -92,6 +95,7 @@ public sealed class SessionManager
             var reconstructed = await RolloutReconstructor.ReconstructAsync(factory, sessionId, ct);
             if (reconstructed is not null)
             {
+                await PatchTitleFromStoreAsync(reconstructed, ct);
                 _cache[sessionId] = reconstructed;
                 return reconstructed;
             }
@@ -149,5 +153,19 @@ public sealed class SessionManager
         }
 
         return ids.ToArray();
+    }
+
+    /// <summary>
+    /// 从 IMemoryStore 补回 Title（Rollout 重建不含标题字段）。
+    /// 优先用存储中的标题（保留用户手动修改），否则自动从首条消息生成。
+    /// </summary>
+    private async ValueTask PatchTitleFromStoreAsync(Session session, CancellationToken ct)
+    {
+        if (!string.IsNullOrEmpty(session.Title)) return;
+        var stored = await _store.GetSessionAsync(session.Id, ct);
+        if (stored is not null && !string.IsNullOrEmpty(stored.Title))
+            session.SetTitle(stored.Title);
+        else
+            session.TryAutoTitle();
     }
 }
