@@ -1,15 +1,13 @@
 namespace Yubo.AI.Claw;
 
-/// <summary>
-/// Session 的 JSON 序列化 DTO。与运行时 Session 解耦，
-/// 确保持久化格式稳定，不受运行时实现变化影响。
-/// </summary>
 public sealed class SessionDto
 {
     public string Id { get; set; } = "";
     public string ChannelId { get; set; } = "";
     public string SenderId { get; set; } = "";
     public string Title { get; set; } = "";
+    public string PromptProfileId { get; set; } = "";
+    public string SessionPromptNote { get; set; } = "";
     public int TotalInputTokens { get; set; }
     public int TotalOutputTokens { get; set; }
     public int LastKnownContextTokens { get; set; }
