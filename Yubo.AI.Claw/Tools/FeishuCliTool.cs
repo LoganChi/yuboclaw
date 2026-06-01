@@ -157,7 +157,7 @@ public sealed class FeishuCliTool : ITool
         if (!string.IsNullOrEmpty(align))
             sb.Append($" --align {align}");
 
-        return await RunCliAsync(sb.ToString(), ct, workingDirectory: dir);
+        return await RunCliAsync(sb.ToString(), ct, workingDirectory: dir, maxRetries: MaxRetries);
     }
 
     private static string BuildReadSheetArgs(JsonElement root)
@@ -187,13 +187,34 @@ public sealed class FeishuCliTool : ITool
 
     // ── CLI 执行 ──────────────────────────────────────────
 
-    /// <summary>直接执行 CLI 命令（无内容输入）</summary>
-    private static Task<string> RunCliAsync(string args, CancellationToken ct, string? workingDirectory = null)
+    private const int CliTimeoutSeconds = 60;
+    private const int MaxRetries = 3;
+
+    /// <summary>直接执行 CLI 命令（无内容输入），支持重试</summary>
+    private static async Task<string> RunCliAsync(string args, CancellationToken ct, string? workingDirectory = null, int maxRetries = 1)
     {
-        return RunCliInternalAsync(args, workingDirectory, stdinContent: null, ct);
+        for (var attempt = 1; attempt <= maxRetries; attempt++)
+        {
+            var result = await RunCliInternalAsync(args, workingDirectory, stdinContent: null, ct);
+
+            // 成功或外部取消时直接返回
+            if (!IsRetryableError(result) || ct.IsCancellationRequested || attempt >= maxRetries)
+                return result;
+
+            Console.WriteLine($"[FeishuCliTool] 第 {attempt} 次失败，{(attempt < maxRetries ? $"{1000 * attempt}ms 后重试" : "已达重试上限")}");
+            await Task.Delay(1000 * attempt, ct);
+        }
+
+        // 不会到这里，但编译器需要
+        return ToolJson.Error("Unexpected retry loop exit.");
     }
 
-    /// <summary>执行 CLI 命令的核心实现</summary>
+    /// <summary>判断 CLI 返回结果是否可重试（超时或网络错误）</summary>
+    private static bool IsRetryableError(string result)
+        => result.Contains("timed out") || result.Contains("ETIMEDOUT") || result.Contains("ECONNRESET")
+           || result.Contains("socket hang up") || result.Contains("fetch failed");
+
+    /// <summary>执行 CLI 命令的核心实现，带超时保护</summary>
     private static async Task<string> RunCliInternalAsync(string args, string? workingDirectory, string? stdinContent, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(args))
@@ -232,21 +253,71 @@ public sealed class FeishuCliTool : ITool
         var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
         var stderrTask = process.StandardError.ReadToEndAsync(ct);
 
-        await process.WaitForExitAsync(ct);
+        // 超时保护：在 CancellationToken 基础上叠加超时
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(CliTimeoutSeconds));
+
+        try
+        {
+            await process.WaitForExitAsync(timeoutCts.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // 超时触发（非外部取消），kill 整个进程树
+            KillProcessTree(process);
+            var stderr = await stderrTask;
+            return ToolJson.Serialize(new
+            {
+                ok = false,
+                error = $"CLI timed out after {CliTimeoutSeconds}s",
+                detail = Truncate(stderr, 500)
+            });
+        }
 
         var stdout = await stdoutTask;
-        var stderr = await stderrTask;
+        var stderr2 = await stderrTask;
 
         if (process.ExitCode != 0)
             return ToolJson.Serialize(new
             {
                 ok = false,
                 exitCode = process.ExitCode,
-                error = Truncate(stderr, 1000),
+                error = Truncate(stderr2, 1000),
                 stdout = Truncate(stdout, 500)
             });
 
         return Truncate(stdout, 32000);
+    }
+
+    /// <summary>Kill 进程树（Windows 下需要递归杀子进程）</summary>
+    private static void KillProcessTree(Process process)
+    {
+        try
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                // taskkill /T 杀整个进程树，/F 强制
+                using var killer = Process.Start(new ProcessStartInfo
+                {
+                    FileName = "taskkill",
+                    Arguments = $"/PID {process.Id} /T /F",
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                });
+                killer?.WaitForExit(3000);
+            }
+            else
+            {
+                process.Kill();
+            }
+        }
+        catch
+        {
+            // kill 失败也不阻塞，进程退出时会自然释放
+            try { process.Kill(); } catch { }
+        }
     }
 
     /// <summary>
@@ -299,17 +370,35 @@ public sealed class FeishuCliTool : ITool
         var stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
         var stderrTask = process.StandardError.ReadToEndAsync(ct);
 
-        await process.WaitForExitAsync(ct);
+        // 超时保护
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(CliTimeoutSeconds));
+
+        try
+        {
+            await process.WaitForExitAsync(timeoutCts.Token);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            KillProcessTree(process);
+            var stderr = await stderrTask;
+            return ToolJson.Serialize(new
+            {
+                ok = false,
+                error = $"CLI timed out after {CliTimeoutSeconds}s",
+                detail = Truncate(stderr, 500)
+            });
+        }
 
         var stdout = await stdoutTask;
-        var stderr = await stderrTask;
+        var stderr2 = await stderrTask;
 
         if (process.ExitCode != 0)
             return ToolJson.Serialize(new
             {
                 ok = false,
                 exitCode = process.ExitCode,
-                error = Truncate(stderr, 1000),
+                error = Truncate(stderr2, 1000),
                 stdout = Truncate(stdout, 500)
             });
 

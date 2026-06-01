@@ -22,7 +22,12 @@ public sealed class ImageGenTool : IToolWithContext, IDisposable
     {
         _config = config;
         _taskRegistry = taskRegistry;
-        _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(config.TimeoutSeconds) };
+        _http = httpClient ?? new HttpClient(new HttpClientHandler
+        {
+            // SenseCore OSS 触发 SSL renegotiation，走系统代理时握手失败，直连正常
+            UseProxy = false
+        })
+        { Timeout = TimeSpan.FromSeconds(config.TimeoutSeconds) };
     }
 
     public string Name => "image_gen";
