@@ -32,10 +32,11 @@ public sealed class CapabilityCatalog
                 Kind = CapabilityKind.Skill,
                 Name = skill.Name,
                 Description = skill.Description,
+                Tags = skill.Tags,
                 Visibility = skill.UserInvocable ? CapabilityVisibility.OnDemand : CapabilityVisibility.Hidden,
                 Requirements = CapabilityRequirement.FromSkillMetadata(skill.Metadata),
                 Source = skill.Location,
-                Priority = skill.Metadata.Always ? 100 : 0,
+                Priority = skill.Priority,
                 EstimatedPromptTokens = EstimateTokens(skill.Description)
             });
         }

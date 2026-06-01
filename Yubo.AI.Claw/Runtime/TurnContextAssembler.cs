@@ -32,31 +32,32 @@ public sealed class TurnContextAssembler
         var scopedPromptModules = ApplyPromptModuleProfile(promptModules, profile);
         var scopedSkills = ApplySkillProfile(skills, profile);
 
-        var selectedSkills = _skillSelector.SelectSkills(request, scopedSkills);
+        var skillSelection = _skillSelector.Select(request, scopedSkills);
         var visibleTools = _toolSelector.SelectTools(request, tools, profile?.ToolExposureOverrides);
         var selectedMcpCapabilities = _mcpSelector.SelectCapabilities(request, catalog);
 
         var systemPrompt = SkillPromptBuilder.BuildPrompt(
             effectiveBasePrompt,
             scopedPromptModules.Select(m => m.Content).ToList(),
-            selectedSkills);
+            skillSelection.AllSkills,
+            skillSelection.BodySkills);
 
         var activatedCapabilities = catalog.Descriptors
             .Where(d =>
-                selectedSkills.Any(s => d.Id == $"skill:{s.Name}") ||
+                skillSelection.BodySkills.Any(s => d.Id == $"skill:{s.Name}") ||
                 scopedPromptModules.Any(m => d.Id == $"prompt_module:{m.Name}") ||
                 visibleTools.Any(t => d.Id == $"tool:{t.Name}") ||
                 selectedMcpCapabilities.Any(m => m.Id == d.Id))
             .ToList();
 
-        var budgetReport = _budgetManager.CreateReport(effectiveBasePrompt, scopedPromptModules, selectedSkills, visibleTools);
+        var budgetReport = _budgetManager.CreateReport(effectiveBasePrompt, scopedPromptModules, skillSelection.BodySkills, visibleTools);
 
         return new TurnContextPlan
         {
             Request = request,
             Catalog = catalog,
             PromptModules = scopedPromptModules,
-            Skills = selectedSkills,
+            Skills = skillSelection.BodySkills,
             VisibleTools = visibleTools,
             ActivatedCapabilities = activatedCapabilities,
             SystemPrompt = systemPrompt,

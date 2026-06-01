@@ -71,6 +71,10 @@ public static class SkillLoader
         string? name = null;
         string? description = null;
         string? metadataJson = null;
+        string[]? tags = null;
+        string[]? triggers = null;
+        int? priority = null;
+        SkillScope? scope = null;
 
         foreach (var rawLine in frontmatter.Split('\n'))
         {
@@ -94,6 +98,19 @@ public static class SkillLoader
                 case "metadata":
                     metadataJson = value;
                     break;
+                case "tags":
+                    tags = ParseStringArray(value);
+                    break;
+                case "triggers":
+                    triggers = ParseStringArray(value);
+                    break;
+                case "priority":
+                    if (int.TryParse(value, out var p))
+                        priority = p;
+                    break;
+                case "scope":
+                    scope = ParseScope(value);
+                    break;
             }
         }
 
@@ -103,13 +120,51 @@ public static class SkillLoader
         description ??= "";
         body = body.Replace("{baseDir}", skillDir);
 
+        var metadata = ParseMetadata(metadataJson);
+
         return new SkillDefinition
         {
             Name = name,
             Description = description,
             Instructions = body,
             Location = skillDir,
-            Metadata = ParseMetadata(metadataJson)
+            Metadata = metadata,
+            Tags = tags ?? [],
+            Triggers = triggers ?? [],
+            Priority = priority ?? (metadata.Always ? 100 : 0),
+            Scope = scope ?? SkillScope.Project
+        };
+    }
+
+    private static string[] ParseStringArray(string value)
+    {
+        // 支持 JSON 数组格式: ["a", "b", "c"]
+        value = value.Trim();
+        if (value.StartsWith('['))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(value);
+                return ReadStringArray(doc.RootElement);
+            }
+            catch
+            {
+                return [];
+            }
+        }
+
+        // 支持逗号分隔格式: a, b, c
+        return value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    }
+
+    private static SkillScope ParseScope(string value)
+    {
+        return value.Trim().ToLowerInvariant() switch
+        {
+            "user" => SkillScope.User,
+            "system" => SkillScope.System,
+            "admin" => SkillScope.Admin,
+            _ => SkillScope.Project
         };
     }
 
