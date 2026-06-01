@@ -33,6 +33,7 @@ public sealed class CapabilityCatalog
                 Name = skill.Name,
                 Description = skill.Description,
                 Tags = skill.Tags,
+                Triggers = skill.Triggers,
                 Visibility = skill.UserInvocable ? CapabilityVisibility.OnDemand : CapabilityVisibility.Hidden,
                 Requirements = CapabilityRequirement.FromSkillMetadata(skill.Metadata),
                 Source = skill.Location,

@@ -50,7 +50,7 @@ public sealed class TurnContextAssembler
                 selectedMcpCapabilities.Any(m => m.Id == d.Id))
             .ToList();
 
-        var budgetReport = _budgetManager.CreateReport(effectiveBasePrompt, scopedPromptModules, skillSelection.BodySkills, visibleTools);
+        var budgetReport = _budgetManager.CreateReport(effectiveBasePrompt, scopedPromptModules, skillSelection.AllSkills, skillSelection.BodySkills, visibleTools);
 
         return new TurnContextPlan
         {

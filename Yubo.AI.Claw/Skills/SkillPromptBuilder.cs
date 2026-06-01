@@ -59,14 +59,17 @@ public static class SkillPromptBuilder
 
         if (skills.Count > 0)
         {
-            sb.AppendLine(SkillIndexRenderer.RenderIndex(skills));
+            sb.AppendLine("# Available Skills");
             sb.AppendLine();
 
             foreach (var skill in skills)
             {
+                sb.AppendLine($"## {skill.Name}");
+                sb.AppendLine(skill.Description);
+                sb.AppendLine();
+
                 if (!string.IsNullOrWhiteSpace(skill.Instructions))
                 {
-                    sb.AppendLine($"## {skill.Name}");
                     sb.AppendLine(skill.Instructions);
                     sb.AppendLine();
                 }
@@ -109,9 +112,12 @@ public static class SkillPromptBuilder
         // Level 1: 命中的 skill body
         foreach (var skill in bodySkills)
         {
+            sb.AppendLine($"## {skill.Name}");
+            sb.AppendLine(skill.Description);
+            sb.AppendLine();
+
             if (!string.IsNullOrWhiteSpace(skill.Instructions))
             {
-                sb.AppendLine($"## {skill.Name}");
                 sb.AppendLine(skill.Instructions);
                 sb.AppendLine();
             }

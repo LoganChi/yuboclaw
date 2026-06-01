@@ -83,7 +83,7 @@ public sealed class SkillSelector
     {
         foreach (var keyword in keywords)
         {
-            if (text.Contains(keyword.ToLowerInvariant(), StringComparison.Ordinal))
+            if (keyword is not null && text.Contains(keyword.ToLowerInvariant(), StringComparison.Ordinal))
                 return true;
         }
         return false;
