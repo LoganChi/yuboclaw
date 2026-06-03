@@ -6,6 +6,9 @@ public sealed class Session
     private int _totalOutputTokens;
     private int _lastKnownContextTokens;
     private readonly List<ChatTurn> _history;
+    private readonly List<string> _recentActivatedSkills;
+    private readonly List<string> _recentActivatedTools;
+    private readonly List<string> _recentActivatedMcpCapabilities;
     private readonly object _historyLock = new();
 
     public string Id { get; }
@@ -23,15 +26,39 @@ public sealed class Session
         }
     }
 
+    public IReadOnlyList<string> RecentActivatedSkills
+    {
+        get
+        {
+            lock (_historyLock) { return _recentActivatedSkills.ToArray(); }
+        }
+    }
+
+    public IReadOnlyList<string> RecentActivatedTools
+    {
+        get
+        {
+            lock (_historyLock) { return _recentActivatedTools.ToArray(); }
+        }
+    }
+
+    public IReadOnlyList<string> RecentActivatedMcpCapabilities
+    {
+        get
+        {
+            lock (_historyLock) { return _recentActivatedMcpCapabilities.ToArray(); }
+        }
+    }
+
     public int TotalInputTokens => _totalInputTokens;
     public int TotalOutputTokens => _totalOutputTokens;
     public int LastKnownContextTokens => Volatile.Read(ref _lastKnownContextTokens);
 
     public Session(string channelId, string senderId)
-        : this(Guid.NewGuid().ToString("N"), channelId, senderId, 0, 0, 0, [], "", "", "") { }
+        : this(Guid.NewGuid().ToString("N"), channelId, senderId, 0, 0, 0, [], [], [], [], "", "", "") { }
 
     public static Session WithId(string id, string channelId, string senderId)
-        => new(id, channelId, senderId, 0, 0, 0, [], "", "", "");
+        => new(id, channelId, senderId, 0, 0, 0, [], [], [], [], "", "", "");
 
     internal static Session FromRollout(
         string id,
@@ -40,8 +67,24 @@ public sealed class Session
         int totalInputTokens,
         int totalOutputTokens,
         int lastKnownContextTokens,
-        List<ChatTurn> history)
-        => new(id, channelId, senderId, totalInputTokens, totalOutputTokens, lastKnownContextTokens, history, "", "", "");
+        List<ChatTurn> history,
+        List<string>? recentActivatedSkills = null,
+        List<string>? recentActivatedTools = null,
+        List<string>? recentActivatedMcpCapabilities = null)
+        => new(
+            id,
+            channelId,
+            senderId,
+            totalInputTokens,
+            totalOutputTokens,
+            lastKnownContextTokens,
+            history,
+            recentActivatedSkills ?? [],
+            recentActivatedTools ?? [],
+            recentActivatedMcpCapabilities ?? [],
+            "",
+            "",
+            "");
 
     private Session(
         string id,
@@ -51,6 +94,9 @@ public sealed class Session
         int totalOutputTokens,
         int lastKnownContextTokens,
         List<ChatTurn> history,
+        List<string> recentActivatedSkills,
+        List<string> recentActivatedTools,
+        List<string> recentActivatedMcpCapabilities,
         string title,
         string promptProfileId,
         string sessionPromptNote)
@@ -62,6 +108,9 @@ public sealed class Session
         _totalOutputTokens = totalOutputTokens;
         _lastKnownContextTokens = lastKnownContextTokens;
         _history = history;
+        _recentActivatedSkills = recentActivatedSkills;
+        _recentActivatedTools = recentActivatedTools;
+        _recentActivatedMcpCapabilities = recentActivatedMcpCapabilities;
         Title = title;
         PromptProfileId = promptProfileId;
         SessionPromptNote = sessionPromptNote;
@@ -123,6 +172,30 @@ public sealed class Session
         }
     }
 
+    public void SetRecentActivatedSkills(IEnumerable<string> skills)
+    {
+        lock (_historyLock)
+        {
+            ReplaceRecentValues(_recentActivatedSkills, skills);
+        }
+    }
+
+    public void SetRecentActivatedTools(IEnumerable<string> tools)
+    {
+        lock (_historyLock)
+        {
+            ReplaceRecentValues(_recentActivatedTools, tools);
+        }
+    }
+
+    public void SetRecentActivatedMcpCapabilities(IEnumerable<string> capabilities)
+    {
+        lock (_historyLock)
+        {
+            ReplaceRecentValues(_recentActivatedMcpCapabilities, capabilities);
+        }
+    }
+
     public IReadOnlyList<ChatTurn> GetUserMessages()
     {
         lock (_historyLock)
@@ -146,6 +219,9 @@ public sealed class Session
                 TotalInputTokens = _totalInputTokens,
                 TotalOutputTokens = _totalOutputTokens,
                 LastKnownContextTokens = _lastKnownContextTokens,
+                RecentActivatedSkills = _recentActivatedSkills.ToList(),
+                RecentActivatedTools = _recentActivatedTools.ToList(),
+                RecentActivatedMcpCapabilities = _recentActivatedMcpCapabilities.ToList(),
                 History = _history.Select(t => new ChatTurnDto
                 {
                     Role = t.Role,
@@ -168,8 +244,21 @@ public sealed class Session
             dto.TotalOutputTokens,
             dto.LastKnownContextTokens,
             history,
+            dto.RecentActivatedSkills ?? [],
+            dto.RecentActivatedTools ?? [],
+            dto.RecentActivatedMcpCapabilities ?? [],
             dto.Title ?? "",
             dto.PromptProfileId ?? "",
             dto.SessionPromptNote ?? "");
+    }
+
+    private static void ReplaceRecentValues(List<string> target, IEnumerable<string> values)
+    {
+        target.Clear();
+        target.AddRange(
+            values.Where(value => !string.IsNullOrWhiteSpace(value))
+                .Select(value => value.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .TakeLast(5));
     }
 }

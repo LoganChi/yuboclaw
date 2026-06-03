@@ -79,4 +79,5 @@ public sealed class TurnContextItem : RolloutItem
     public int TotalInputTokens { get; init; }
     public int TotalOutputTokens { get; init; }
     public int ContextTokens { get; init; }
+    public TurnContextPlanSnapshot? Plan { get; init; }
 }
