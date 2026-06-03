@@ -13,7 +13,6 @@ public sealed class MemoryNoteTool : ITool, IToolActionDescriptorProvider
     public MemoryNoteTool(IMemoryStore store) => _store = store;
 
     public string Name => "memory";
-    public ToolExposure Exposure => ToolExposure.OnDemand;
     public string Description =>
         "Read, write, or delete persistent memory notes. Use to remember user preferences, project context, and important information across sessions.";
     public string ParameterSchema =>

@@ -12,7 +12,6 @@ public sealed class FileWriteTool : ITool, IToolActionDescriptorProvider
     public FileWriteTool(ToolingConfig config) => _config = config;
 
     public string Name => "write_file";
-    public ToolExposure Exposure => ToolExposure.OnDemand;
     public string Description => "Write content to a file on the local filesystem.";
     public string ParameterSchema =>
         """{"type":"object","properties":{"path":{"type":"string","description":"File path to write"},"content":{"type":"string","description":"Content to write"}},"required":["path","content"]}""";

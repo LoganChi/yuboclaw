@@ -14,7 +14,6 @@ public sealed class MemoryGetTool : IToolWithContext
     public MemoryGetTool(IMemoryStore store) => _store = store;
 
     public string Name => "memory_get";
-    public ToolExposure Exposure => ToolExposure.OnDemand;
     public string Description =>
         "Retrieve memory notes by key. Actions: get (retrieve a note by key), list (list all note keys for current session).";
     public string ParameterSchema => """

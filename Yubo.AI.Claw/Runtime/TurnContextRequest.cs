@@ -17,14 +17,14 @@ public sealed class TurnContextRequest
     public IReadOnlyList<string> RecentActivatedMcpCapabilities { get; init; } = [];
     public IReadOnlyList<string> EnabledSkillNames { get; init; } = [];
     public ToolExposure MaxToolExposure { get; init; } = ToolExposure.OnDemand;
-    public bool PreferFullSkillSet { get; init; } = false;
+    public bool PreferFullSkillSet { get; init; } = true;
 
     public static TurnContextRequest FromSession(
         Session session,
         string message,
         Goal? goal = null,
         ToolExposure maxToolExposure = ToolExposure.OnDemand,
-        bool preferFullSkillSet = false)
+        bool preferFullSkillSet = true)
     {
         var recentUserMessages = session.GetUserMessages()
             .TakeLast(3)

@@ -75,7 +75,7 @@ public static class FeishuWebhookEndpoints
 
                     if (reply.Contains("repetition_detected") || reply.Contains("max iterations exceeded"))
                     {
-                        await feishuChannel.SendAsync(chatId, "流程中断。回复"继续"可从中断处恢复。", CancellationToken.None);
+                        await feishuChannel.SendAsync(chatId, "流程中断。回复\"继续\"可从中断处恢复。", CancellationToken.None);
                         return;
                     }
 
@@ -91,7 +91,7 @@ public static class FeishuWebhookEndpoints
                 catch (Exception ex)
                 {
                     Console.WriteLine($"[FeishuWebhook] failed: {ex}");
-                    await feishuChannel.SendAsync(chatId, "处理出错，回复"继续"可重试。", CancellationToken.None);
+                    await feishuChannel.SendAsync(chatId, "处理出错，回复\"继续\"可重试。", CancellationToken.None);
                 }
                 finally
                 {

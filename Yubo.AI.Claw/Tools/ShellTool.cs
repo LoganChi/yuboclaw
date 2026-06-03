@@ -14,7 +14,6 @@ public sealed class ShellTool : ITool, IToolActionDescriptorProvider
     public ShellTool(ToolingConfig config) => _config = config;
 
     public string Name => "shell";
-    public ToolExposure Exposure => ToolExposure.OnDemand;
     public string Description => "Execute a shell command on the local machine.";
     public string ParameterSchema =>
         """{"type":"object","properties":{"command":{"type":"string","description":"The shell command to execute"},"timeout_seconds":{"type":"integer","description":"Timeout in seconds (default 30)"}},"required":["command"]}""";

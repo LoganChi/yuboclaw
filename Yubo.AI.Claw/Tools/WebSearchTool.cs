@@ -19,7 +19,6 @@ public sealed class WebSearchTool : ITool
     }
 
     public string Name => "web_search";
-    public ToolExposure Exposure => ToolExposure.OnDemand;
     public string Description => "Search the web for current information. Returns titles, URLs, and snippets.";
     public string ParameterSchema => """
         {

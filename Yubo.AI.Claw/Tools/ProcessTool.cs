@@ -21,7 +21,6 @@ public sealed class ProcessTool : IToolWithContext
     }
 
     public string Name => "process";
-    public ToolExposure Exposure => ToolExposure.OnDemand;
     public string Description => "Manage long-running background processes. Supports start, list, poll, log, wait, and kill actions.";
     public string ParameterSchema => """
         {

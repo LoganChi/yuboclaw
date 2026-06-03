@@ -13,7 +13,6 @@ public sealed class MemorySearchTool : ITool
     public MemorySearchTool(IMemoryStore store) => _store = store;
 
     public string Name => "memory_search";
-    public ToolExposure Exposure => ToolExposure.OnDemand;
     public string Description =>
         "Search persistent memory notes by keyword. Useful for recalling prior decisions and preferences.";
     public string ParameterSchema =>
