@@ -15,7 +15,6 @@ public sealed class FeishuCliTool : ITool
     private const string CliArgsPrefix = "@larksuite/cli";
 
     public string Name => "feishu_cli";
-    public ToolExposure Exposure => ToolExposure.OnDemand;
     public string Description =>
         "Operate Feishu/Lark cloud documents, spreadsheets, wiki via CLI. " +
         "Actions: search_docs, read_doc, create_doc, update_doc, create_markdown, " +
