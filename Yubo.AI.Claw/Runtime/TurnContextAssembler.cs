@@ -2,6 +2,7 @@ namespace Yubo.AI.Claw;
 
 public sealed class TurnContextAssembler
 {
+    private readonly PromptModuleSelector _promptModuleSelector;
     private readonly SkillSelector _skillSelector;
     private readonly ToolSelector _toolSelector;
     private readonly McpSelector _mcpSelector;
@@ -12,7 +13,18 @@ public sealed class TurnContextAssembler
         ToolSelector toolSelector,
         McpSelector mcpSelector,
         ContextBudgetManager budgetManager)
+        : this(new PromptModuleSelector(), skillSelector, toolSelector, mcpSelector, budgetManager)
     {
+    }
+
+    public TurnContextAssembler(
+        PromptModuleSelector promptModuleSelector,
+        SkillSelector skillSelector,
+        ToolSelector toolSelector,
+        McpSelector mcpSelector,
+        ContextBudgetManager budgetManager)
+    {
+        _promptModuleSelector = promptModuleSelector;
         _skillSelector = skillSelector;
         _toolSelector = toolSelector;
         _mcpSelector = mcpSelector;
@@ -29,37 +41,62 @@ public sealed class TurnContextAssembler
         PromptProfile? profile = null)
     {
         var effectiveBasePrompt = BuildEffectiveBasePrompt(basePrompt, request, profile);
-        var scopedPromptModules = ApplyPromptModuleProfile(promptModules, profile);
+        var profileScopedPromptModules = ApplyPromptModuleProfile(promptModules, profile);
         var scopedSkills = ApplySkillProfile(skills, profile);
+        var enrichedRequest = request.WithEnabledSkills(profile?.EnabledSkills ?? []);
 
-        var skillSelection = _skillSelector.Select(request, scopedSkills);
-        var visibleTools = _toolSelector.SelectTools(request, tools, profile?.ToolExposureOverrides);
-        var selectedMcpCapabilities = _mcpSelector.SelectCapabilities(request, catalog);
+        var skillSelection = _skillSelector.Select(enrichedRequest, scopedSkills);
+        var mcpSelection = _mcpSelector.SelectCapabilities(enrichedRequest, catalog, profile?.McpServerOverrides);
+        var toolSelection = _toolSelector.SelectTools(
+            enrichedRequest,
+            tools,
+            profile?.ToolExposureOverrides,
+            mcpSelection.Capabilities);
+        var promptModuleSelection = _promptModuleSelector.Select(
+            enrichedRequest,
+            profileScopedPromptModules,
+            skillSelection.BodySkills,
+            toolSelection.VisibleTools,
+            mcpSelection.Capabilities);
 
         var systemPrompt = SkillPromptBuilder.BuildPrompt(
             effectiveBasePrompt,
-            scopedPromptModules.Select(m => m.Content).ToList(),
+            promptModuleSelection.PromptModules.Select(m => m.Content).ToList(),
             skillSelection.AllSkills,
             skillSelection.BodySkills);
 
         var activatedCapabilities = catalog.Descriptors
             .Where(d =>
                 skillSelection.BodySkills.Any(s => d.Id == $"skill:{s.Name}") ||
-                scopedPromptModules.Any(m => d.Id == $"prompt_module:{m.Name}") ||
-                visibleTools.Any(t => d.Id == $"tool:{t.Name}") ||
-                selectedMcpCapabilities.Any(m => m.Id == d.Id))
+                promptModuleSelection.PromptModules.Any(m => d.Id == $"prompt_module:{m.Name}") ||
+                toolSelection.VisibleTools.Any(t => d.Id == $"tool:{t.Name}") ||
+                mcpSelection.Capabilities.Any(m => m.Id == d.Id))
             .ToList();
 
-        var budgetReport = _budgetManager.CreateReport(effectiveBasePrompt, scopedPromptModules, skillSelection.AllSkills, skillSelection.BodySkills, visibleTools);
+        var budgetReport = _budgetManager.CreateReport(
+            effectiveBasePrompt,
+            promptModuleSelection.PromptModules,
+            skillSelection.AllSkills,
+            skillSelection.BodySkills,
+            toolSelection.VisibleTools);
+
+        var decisions = new List<TurnContextDecision>();
+        decisions.AddRange(promptModuleSelection.Decisions);
+        decisions.AddRange(skillSelection.Decisions);
+        decisions.AddRange(toolSelection.Decisions);
+        decisions.AddRange(mcpSelection.Decisions);
 
         return new TurnContextPlan
         {
-            Request = request,
+            Request = enrichedRequest,
             Catalog = catalog,
-            PromptModules = scopedPromptModules,
+            PromptModules = promptModuleSelection.PromptModules,
+            IndexedSkills = skillSelection.AllSkills,
             Skills = skillSelection.BodySkills,
-            VisibleTools = visibleTools,
+            VisibleTools = toolSelection.VisibleTools,
+            McpCapabilities = mcpSelection.Capabilities,
             ActivatedCapabilities = activatedCapabilities,
+            Decisions = decisions,
             SystemPrompt = systemPrompt,
             BudgetReport = budgetReport,
             AppliedProfileId = profile?.Id ?? request.ProfileId ?? ""
