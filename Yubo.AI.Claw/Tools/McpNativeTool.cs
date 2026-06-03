@@ -5,43 +5,35 @@ using ModelContextProtocol.Protocol;
 
 namespace Yubo.AI.Claw;
 
-/// <summary>
-/// MCP 服务器配置。定义外部 MCP 服务器的连接信息。
-/// </summary>
 public sealed class McpServerConfig
 {
-    /// <summary>
-    /// MCP 服务器 HTTP 端点 URL。
-    /// </summary>
     public required string Endpoint { get; init; }
-
-    /// <summary>
-    /// 连接超时秒数。默认 30。
-    /// </summary>
     public int TimeoutSeconds { get; init; } = 30;
-
-    /// <summary>
-    /// 传输模式：AutoDetect、Sse、StreamableHttp。
-    /// </summary>
     public string TransportMode { get; init; } = "AutoDetect";
 }
 
-/// <summary>
-/// MCP 协议桥接工具。连接外部 MCP 服务器，列出和调用其提供的工具。
-/// 每个配置的 MCP 服务器按名称注册，工具调用通过 server + tool_name 路由。
-/// </summary>
 public sealed class McpNativeTool : ITool, IToolActionDescriptorProvider
 {
     private readonly Dictionary<string, McpServerConfig> _servers;
     private readonly ConcurrentDictionary<string, McpClient> _clients = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, IReadOnlyList<McpToolDescriptor>> _toolCatalogCache = new(StringComparer.Ordinal);
 
-    public McpNativeTool() : this(new Dictionary<string, McpServerConfig>()) { }
-    public McpNativeTool(Dictionary<string, McpServerConfig> servers) => _servers = servers;
+    public McpNativeTool() : this(new Dictionary<string, McpServerConfig>(StringComparer.Ordinal)) { }
+
+    public McpNativeTool(Dictionary<string, McpServerConfig> servers)
+    {
+        _servers = new Dictionary<string, McpServerConfig>(servers, StringComparer.Ordinal);
+    }
 
     public string Name => "mcp";
+    public ToolExposure Exposure => ToolExposure.OnDemand;
+
     public string Description =>
         "Bridge to external MCP (Model Context Protocol) servers. " +
         "List and call tools provided by configured MCP servers.";
+
+    public IReadOnlyDictionary<string, McpServerConfig> Servers => _servers;
+
     public string ParameterSchema => """
         {
             "type": "object",
@@ -103,10 +95,60 @@ public sealed class McpNativeTool : ITool, IToolActionDescriptorProvider
         };
     }
 
+    public IReadOnlyList<CapabilityDescriptor> GetServerDescriptors()
+    {
+        return _servers
+            .OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .Select(pair => new CapabilityDescriptor
+            {
+                Id = $"mcp_server:{pair.Key}",
+                Kind = CapabilityKind.McpServer,
+                Name = pair.Key,
+                Description = BuildServerDescription(pair.Key, pair.Value),
+                Visibility = CapabilityVisibility.OnDemand,
+                Source = pair.Value.Endpoint,
+                EstimatedPromptTokens = EstimateDescriptorTokens(pair.Key, pair.Value)
+            })
+            .ToList();
+    }
+
+    public McpToolCatalog GetCachedToolCatalog()
+    {
+        var snapshot = _toolCatalogCache.ToDictionary(
+            pair => pair.Key,
+            pair => pair.Value,
+            StringComparer.OrdinalIgnoreCase);
+
+        return snapshot.Count == 0 ? McpToolCatalog.Empty : new McpToolCatalog(snapshot);
+    }
+
+    public void SeedToolCatalog(string serverName, IEnumerable<McpToolDescriptor> tools)
+    {
+        if (string.IsNullOrWhiteSpace(serverName))
+            return;
+
+        var normalized = tools
+            .Where(tool => !string.IsNullOrWhiteSpace(tool.Name))
+            .Select(tool => tool.Normalize())
+            .ToList();
+
+        if (normalized.Count == 0)
+            return;
+
+        _toolCatalogCache[serverName.Trim()] = normalized;
+    }
+
     private async ValueTask<string> ListToolsAsync(string serverName, McpServerConfig config, CancellationToken ct)
     {
         var client = await GetOrCreateClientAsync(serverName, config, ct);
         var result = await client.ListToolsAsync(cancellationToken: ct);
+        _toolCatalogCache[serverName] = result
+            .Select(t => new McpToolDescriptor
+            {
+                Name = t.Name,
+                Description = t.Description ?? ""
+            }.Normalize())
+            .ToList();
 
         var tools = result.Select(t => new
         {
@@ -125,7 +167,6 @@ public sealed class McpNativeTool : ITool, IToolActionDescriptorProvider
 
         var client = await GetOrCreateClientAsync(serverName, config, ct);
 
-        // 从 arguments 字段提取参数
         Dictionary<string, object?>? arguments = null;
         if (root.TryGetProperty("arguments", out var argsEl) && argsEl.ValueKind == JsonValueKind.Object)
         {
@@ -145,8 +186,6 @@ public sealed class McpNativeTool : ITool, IToolActionDescriptorProvider
         }
 
         var result = await client.CallToolAsync(toolName, arguments, cancellationToken: ct);
-
-        // 提取结果内容
         var textContents = result.Content
             .OfType<TextContentBlock>()
             .Select(c => c.Text)
@@ -185,7 +224,17 @@ public sealed class McpNativeTool : ITool, IToolActionDescriptorProvider
 
         var client = await McpClient.CreateAsync(transport, cancellationToken: ct);
         _clients[serverName] = client;
-
         return client;
+    }
+
+    private static string BuildServerDescription(string serverName, McpServerConfig config)
+    {
+        return $"MCP server '{serverName}' at {config.Endpoint} using {config.TransportMode} transport.";
+    }
+
+    private static int EstimateDescriptorTokens(string serverName, McpServerConfig config)
+    {
+        var text = $"{serverName} {config.Endpoint} {config.TransportMode}";
+        return Math.Max(1, text.Length / 4);
     }
 }

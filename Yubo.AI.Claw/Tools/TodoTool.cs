@@ -16,6 +16,7 @@ public sealed class TodoTool : IToolWithContext
     public TodoTool(TaskRegistry registry) => _registry = registry;
 
     public string Name => "todo";
+    public ToolExposure Exposure => ToolExposure.OnDemand;
     public string Description =>
         "Manage a todo list. Actions: add (create a todo), list (view todos), " +
         "update (modify subject/description/status), complete (mark done), remove (delete).";

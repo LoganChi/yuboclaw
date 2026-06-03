@@ -12,6 +12,7 @@ public sealed class TaskOutputTool : IToolWithContext
     public TaskOutputTool(TaskRegistry registry) => _registry = registry;
 
     public string Name => "task_output";
+    public ToolExposure Exposure => ToolExposure.OnDemand;
     public string Description =>
         "Get the output of a completed or running task by its ID. Only works for tasks owned by your session.";
     public string ParameterSchema => """

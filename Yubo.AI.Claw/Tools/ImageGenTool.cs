@@ -31,6 +31,7 @@ public sealed class ImageGenTool : IToolWithContext, IDisposable
     }
 
     public string Name => "image_gen";
+    public ToolExposure Exposure => ToolExposure.OnDemand;
     public string Description =>
         "Generate an image from a text prompt using SenseNova U1. " +
         "Supports readable text rendering when prompt explicitly specifies text content, font style, and visual enhancement. " +

@@ -12,6 +12,7 @@ public sealed class TaskStopTool : IToolWithContext
     public TaskStopTool(TaskRegistry registry) => _registry = registry;
 
     public string Name => "task_stop";
+    public ToolExposure Exposure => ToolExposure.OnDemand;
     public string Description =>
         "Stop (kill) a running task by its ID. Only works for tasks owned by your session.";
     public string ParameterSchema => """

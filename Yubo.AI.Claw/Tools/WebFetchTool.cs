@@ -28,6 +28,7 @@ public sealed partial class WebFetchTool : ITool
     }
 
     public string Name => "web_fetch";
+    public ToolExposure Exposure => ToolExposure.OnDemand;
     public string Description =>
         "Fetch a web page and return its text content. HTML tags are stripped.";
     public string ParameterSchema =>

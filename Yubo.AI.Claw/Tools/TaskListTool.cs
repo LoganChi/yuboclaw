@@ -12,6 +12,7 @@ public sealed class TaskListTool : IToolWithContext
     public TaskListTool(TaskRegistry registry) => _registry = registry;
 
     public string Name => "task_list";
+    public ToolExposure Exposure => ToolExposure.OnDemand;
     public string Description =>
         "List tasks for the current session. Optionally filter by type (todo/delegation/process) or status.";
     public string ParameterSchema => """
