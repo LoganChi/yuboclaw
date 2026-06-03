@@ -119,6 +119,15 @@ public sealed class SessionManager
         return ids.ToArray();
     }
 
+    public async ValueTask<IReadOnlyList<RolloutItem>> ReadRolloutAsync(string sessionId, CancellationToken ct)
+    {
+        if (_rolloutStore is null)
+            return [];
+
+        var factory = _rolloutStore.GetDbContextFactory();
+        return await RolloutReader.ReadAllAsync(factory, sessionId, ct);
+    }
+
     private async ValueTask PatchMetadataFromStoreAsync(Session session, CancellationToken ct)
     {
         var stored = await _store.GetSessionAsync(session.Id, ct);

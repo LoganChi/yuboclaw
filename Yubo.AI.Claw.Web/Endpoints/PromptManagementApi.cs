@@ -11,7 +11,8 @@ public static class PromptManagementApiEndpoints
         this WebApplication app,
         PromptManagementService promptManagementService,
         SessionManager sessionManager,
-        Action reloadPromptAssets)
+        GoalStore goalStore,
+        Func<CancellationToken, ValueTask> reloadPromptAssets)
     {
         app.MapGet("/api/prompt-management/catalog", () =>
         {
@@ -76,7 +77,23 @@ public static class PromptManagementApiEndpoints
                 ? null
                 : JsonSerializer.Deserialize<PromptPreviewRequest>(body, JsonOptions);
 
-            var preview = await promptManagementService.BuildPreviewAsync(id, request?.Message, request?.SessionPromptNote, ct);
+            Session? session = null;
+            Goal? goal = null;
+            if (!string.IsNullOrWhiteSpace(request?.SessionId))
+            {
+                session = await sessionManager.TryLoadAsync(request.SessionId, ct);
+                if (session is not null)
+                    goal = await goalStore.LoadAsync(session.Id, ct);
+            }
+
+            var preview = await promptManagementService.BuildPreviewAsync(
+                id,
+                request?.Message,
+                request?.SessionPromptNote,
+                request?.PreferFullSkillSet ?? false,
+                session,
+                goal,
+                ct);
             return Results.Ok(preview);
         });
 
@@ -118,10 +135,17 @@ public static class PromptManagementApiEndpoints
             });
         });
 
-        app.MapPost("/api/prompt-management/reload", () =>
+        app.MapPost("/api/prompt-management/reload", async (CancellationToken ct) =>
         {
-            reloadPromptAssets();
+            await reloadPromptAssets(ct);
             return Results.Ok(new { Reloaded = true });
+        });
+
+        app.MapPost("/api/prompt-management/mcp/refresh", async (CancellationToken ct) =>
+        {
+            var result = await promptManagementService.RefreshMcpCatalogAsync(ct);
+            await reloadPromptAssets(ct);
+            return Results.Ok(result);
         });
     }
 
@@ -145,6 +169,6 @@ public static class PromptManagementApiEndpoints
         };
     }
 
-    private sealed record PromptPreviewRequest(string? Message, string? SessionPromptNote);
+    private sealed record PromptPreviewRequest(string? Message, string? SessionId, string? SessionPromptNote, bool? PreferFullSkillSet);
     private sealed record PromptBindingRequest(string? ProfileId, string? SessionPromptNote);
 }

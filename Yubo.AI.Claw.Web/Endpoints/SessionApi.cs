@@ -10,7 +10,6 @@ public static class SessionApiEndpoints
         List<ITool> tools,
         GoalStore goalStore)
     {
-        // 获取所有 Session（缓存 + 持久化）
         app.MapGet("/api/sessions", async (CancellationToken ct) =>
         {
             var ids = await sessionManager.ListAllSessionIdsAsync(ct);
@@ -19,22 +18,22 @@ public static class SessionApiEndpoints
             {
                 var session = await sessionManager.TryLoadAsync(id, ct);
                 var title = session?.Title;
-                // 如果标题仍为空，尝试从历史自动生成（不修改 session 本身）
                 if (string.IsNullOrEmpty(title) && session is not null)
                 {
                     var firstUserMsg = session.History.FirstOrDefault(t => t.Role == "user")?.Content;
                     if (!string.IsNullOrEmpty(firstUserMsg))
                     {
                         var oneLine = firstUserMsg.Split('\n')[0].Trim();
-                        title = oneLine.Length <= 50 ? oneLine : oneLine[..50] + "…";
+                        title = oneLine.Length <= 50 ? oneLine : oneLine[..50] + "...";
                     }
                 }
+
                 result.Add(new { Id = id, Title = title ?? "", Turns = session?.History.Count ?? 0 });
             }
+
             return result;
         });
 
-        // 获取 Session 历史消息
         app.MapGet("/api/sessions/{id}/history", async (string id, CancellationToken ct) =>
         {
             var session = await sessionManager.TryLoadAsync(id, ct);
@@ -51,7 +50,40 @@ public static class SessionApiEndpoints
             return Results.Ok(history);
         });
 
-        // 更新 Session 标题
+        app.MapGet("/api/sessions/{id}/turn-context", async (string id, int? limit, CancellationToken ct) =>
+        {
+            var session = await sessionManager.TryLoadAsync(id, ct);
+            if (session is null)
+                return Results.NotFound(new { Error = "Session not found" });
+
+            var rolloutItems = await sessionManager.ReadRolloutAsync(id, ct);
+            var snapshots = rolloutItems
+                .OfType<TurnContextItem>()
+                .Where(item => item.Plan is not null)
+                .Select(item => new
+                {
+                    Timestamp = item.Timestamp.ToUnixTimeMilliseconds(),
+                    item.TurnNumber,
+                    item.GoalId,
+                    item.TotalInputTokens,
+                    item.TotalOutputTokens,
+                    item.ContextTokens,
+                    Plan = item.Plan
+                })
+                .ToList();
+
+            var take = limit.GetValueOrDefault(10);
+            if (take > 0 && snapshots.Count > take)
+                snapshots = snapshots.TakeLast(take).ToList();
+
+            return Results.Ok(new
+            {
+                SessionId = id,
+                Count = snapshots.Count,
+                Items = snapshots
+            });
+        });
+
         app.MapPatch("/api/sessions/{id}/title", async (HttpContext ctx, string id, CancellationToken ct) =>
         {
             using var reader = new StreamReader(ctx.Request.Body);
@@ -93,7 +125,6 @@ public static class SessionApiEndpoints
 
         app.MapGet("/api/tools", () => tools.Select(t => new { t.Name, t.Description }).ToList());
 
-        // 恢复检测：判断 session 是否有可恢复的活跃任务
         app.MapGet("/api/sessions/{id}/recovery", async (string id, CancellationToken ct) =>
         {
             var session = await sessionManager.TryLoadAsync(id, ct);
@@ -101,8 +132,13 @@ public static class SessionApiEndpoints
                 return Results.NotFound(new { Error = "Session not found" });
 
             Goal? goal = null;
-            try { goal = await goalStore.LoadAsync(session.Id, ct); }
-            catch { /* Goal 加载失败不影响恢复检测 */ }
+            try
+            {
+                goal = await goalStore.LoadAsync(session.Id, ct);
+            }
+            catch
+            {
+            }
 
             var hasActiveGoal = goal is not null && goal.State == GoalState.Active;
 

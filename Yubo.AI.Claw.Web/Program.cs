@@ -108,6 +108,12 @@ var tools = new List<ITool>
     new UpdateGoalTool(goalStore, goalConfig),
 };
 
+var mcpServers = config.GetSection("McpServers").Get<Dictionary<string, McpServerConfig>>()
+    ?? new Dictionary<string, McpServerConfig>(StringComparer.Ordinal);
+
+if (mcpServers.Count > 0)
+    tools.Add(new McpNativeTool(mcpServers));
+
 if (toolingConfig.AllowShell)
 {
     tools.Add(new ShellTool(toolingConfig));
@@ -148,7 +154,10 @@ List<SkillDefinition> skills = SkillLoader.LoadFromDirectory(skillsDir);
 var promptsDir = config["Prompts:Directory"] ?? "../Yubo.AI.Claw/Prompts";
 List<PromptModuleDefinition> promptModules = SkillPromptBuilder.LoadPromptModuleDefinitions(promptsDir);
 var systemPrompt = config["SystemPrompt"] ?? "你是一个有用的AI助手。";
-CapabilityCatalog capabilityCatalog = CapabilityCatalog.Create(skills, promptModules, tools);
+var staticMcpToolCatalog = McpToolCatalog.FromConfiguration(config);
+var dynamicMcpToolCatalog = await McpToolCatalogPersistence.LoadAsync(memoryStore, CancellationToken.None);
+var mcpToolCatalog = dynamicMcpToolCatalog.Merge(staticMcpToolCatalog);
+CapabilityCatalog capabilityCatalog = CapabilityCatalog.Create(skills, promptModules, tools, mcpToolCatalog);
 
 Func<string, string, CancellationToken, ValueTask>? onDocCreated = null;
 Func<IReadOnlyList<IToolHook>> hookFactory = () =>
@@ -177,6 +186,7 @@ var promptManagementService = new PromptManagementService(
     () => promptModules,
     () => skills,
     () => tools,
+    () => staticMcpToolCatalog,
     () => capabilityCatalog,
     turnContextAssembler);
 
@@ -228,13 +238,15 @@ if (feishuChannel is not null)
 app.MapChatStream(runtimeFactory, goalStore, sessionManager, rolloutStore);
 app.MapSessionApi(sessionManager, tools, goalStore);
 app.MapGoalApi(goalStore);
-Action reloadPromptAssets = () =>
+Func<CancellationToken, ValueTask> reloadPromptAssets = async ct =>
 {
     skills = SkillLoader.LoadFromDirectory(skillsDir);
     promptModules = SkillPromptBuilder.LoadPromptModuleDefinitions(promptsDir);
-    capabilityCatalog = CapabilityCatalog.Create(skills, promptModules, tools);
+    dynamicMcpToolCatalog = await McpToolCatalogPersistence.LoadAsync(memoryStore, ct);
+    mcpToolCatalog = dynamicMcpToolCatalog.Merge(staticMcpToolCatalog);
+    capabilityCatalog = CapabilityCatalog.Create(skills, promptModules, tools, mcpToolCatalog);
 };
-app.MapPromptManagementApi(promptManagementService, sessionManager, reloadPromptAssets);
+app.MapPromptManagementApi(promptManagementService, sessionManager, goalStore, reloadPromptAssets);
 
 app.Lifetime.ApplicationStopping.Register(async () => await rolloutStore.CloseAllAsync());
 
@@ -242,7 +254,7 @@ if (bool.TryParse(config["Skills:Watch"], out var watchSkills) && watchSkills)
 {
     var skillWatcher = new SkillWatcher(skillsDir, promptsDir, () =>
     {
-        reloadPromptAssets();
+        reloadPromptAssets(CancellationToken.None).GetAwaiter().GetResult();
         return skills;
     });
 
@@ -254,3 +266,4 @@ app.MapFallbackToFile("index.html");
 
 var portArg = args.FirstOrDefault(a => a.StartsWith("--port="))?[7..];
 app.Run($"http://127.0.0.1:{portArg ?? config["Port"] ?? "15731"}");
+

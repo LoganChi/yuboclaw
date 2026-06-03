@@ -46,6 +46,8 @@ public static class ChatStreamEndpoints
                 var existingGoal = await goalStore.LoadAsync(session.Id, cts.Token);
                 var execution = await runtimeFactory.CreateAsync(session, req.Message, existingGoal, cts.Token);
                 execution.Runtime.SetRolloutWriter(rolloutWriter);
+                UpdateRecentCapabilities(session, execution.Plan);
+                EnqueueTurnContext(rolloutWriter, session, execution.Plan, existingGoal);
 
                 if (existingGoal is not null && existingGoal.State == GoalState.Active)
                 {
@@ -82,11 +84,14 @@ public static class ChatStreamEndpoints
                         var newGoal = await goalStore.LoadAsync(session.Id, cts.Token);
                         if (newGoal is not null && newGoal.State == GoalState.Active)
                         {
-                            var goalExecution = await runtimeFactory.CreateAsync(session, "继续执行目标", newGoal, cts.Token);
+                            const string continueMessage = "继续执行目标";
+                            var goalExecution = await runtimeFactory.CreateAsync(session, continueMessage, newGoal, cts.Token);
                             goalExecution.Runtime.SetRolloutWriter(rolloutWriter);
+                            UpdateRecentCapabilities(session, goalExecution.Plan);
+                            EnqueueTurnContext(rolloutWriter, session, goalExecution.Plan, newGoal);
 
                             await foreach (var evt in goalExecution.TurnEngine.RunStreamingAsync(
-                                session, "继续执行目标", newGoal, cts.Token,
+                                session, continueMessage, newGoal, cts.Token,
                                 approvalCallback: (_, _, _) => new ValueTask<bool>(true)))
                             {
                                 await WriteEventAsync(ctx, evt, cts.Token);
@@ -111,6 +116,30 @@ public static class ChatStreamEndpoints
                 catch (Exception ex) { Console.WriteLine($"[ChatStream] flush rollout failed: {ex.Message}"); }
             }
         });
+    }
+
+    private static void EnqueueTurnContext(
+        RolloutWriter rolloutWriter,
+        Session session,
+        TurnContextPlan plan,
+        Goal? goal)
+    {
+        rolloutWriter.Enqueue(new TurnContextItem
+        {
+            TurnNumber = goal?.Budget.TurnCount ?? 0,
+            GoalId = goal?.Id,
+            TotalInputTokens = session.TotalInputTokens,
+            TotalOutputTokens = session.TotalOutputTokens,
+            ContextTokens = session.LastKnownContextTokens,
+            Plan = TurnContextPlanSnapshot.FromPlan(plan)
+        });
+    }
+
+    private static void UpdateRecentCapabilities(Session session, TurnContextPlan plan)
+    {
+        session.SetRecentActivatedSkills(plan.Skills.Select(skill => skill.Name));
+        session.SetRecentActivatedTools(plan.VisibleTools.Select(tool => tool.Name));
+        session.SetRecentActivatedMcpCapabilities(plan.McpCapabilities.Select(capability => capability.Name));
     }
 
     private static async Task WriteEventAsync(HttpContext ctx, AgentStreamEvent evt, CancellationToken ct)
