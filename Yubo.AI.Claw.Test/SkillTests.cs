@@ -2,8 +2,6 @@ namespace Yubo.AI.Claw.Tests;
 
 public class SkillTests
 {
-    // ── SkillLoader 解析测试 ──────────────────────────────────
-
     [Fact]
     public void SkillLoader_ParseContent_CorrectNameAndInstructions()
     {
@@ -89,7 +87,6 @@ public class SkillTests
     [Fact]
     public void SkillLoader_LoadFromDirectory_ReturnsSkills()
     {
-        // 创建临时技能目录
         var tempDir = Path.Combine(Path.GetTempPath(), $"skills-test-{Guid.NewGuid():N}");
         var skillDir = Path.Combine(tempDir, "my-skill");
         Directory.CreateDirectory(skillDir);
@@ -123,8 +120,6 @@ public class SkillTests
         Assert.Empty(skills);
     }
 
-    // ── SkillPromptBuilder 测试 ───────────────────────────────
-
     [Fact]
     public void SkillPromptBuilder_InjectSkill_SystemPromptContainsInstructions()
     {
@@ -139,7 +134,11 @@ public class SkillTests
             }
         };
 
-        var prompt = SkillPromptBuilder.BuildPrompt("You are a helpful assistant.", [], skills);
+        var prompt = SkillPromptBuilder.BuildPrompt(
+            "You are a helpful assistant.",
+            [],
+            skills,
+            skills);
 
         Assert.Contains("You are a helpful assistant", prompt);
         Assert.Contains("translator", prompt);
@@ -150,14 +149,19 @@ public class SkillTests
     [Fact]
     public void SkillPromptBuilder_NoSkills_ReturnsBasePrompt()
     {
-        var prompt = SkillPromptBuilder.BuildPrompt("Base prompt.", [], (IReadOnlyList<SkillDefinition>)[]);
+        var prompt = SkillPromptBuilder.BuildPrompt(
+            "Base prompt.",
+            [],
+            Array.Empty<SkillDefinition>(),
+            Array.Empty<SkillDefinition>());
+
         Assert.Equal("Base prompt.", prompt);
     }
 
     [Fact]
-    public void SkillPromptBuilder_NullBasePrompt_OnlySkills()
+    public void SkillPromptBuilder_NullBasePrompt_OnlyExpandedSkillBodies()
     {
-        var skills = new List<SkillDefinition>
+        var indexedSkills = new List<SkillDefinition>
         {
             new()
             {
@@ -168,7 +172,7 @@ public class SkillTests
             }
         };
 
-        var prompt = SkillPromptBuilder.BuildPrompt(null, [], skills);
+        var prompt = SkillPromptBuilder.BuildPrompt(null, [], indexedSkills, indexedSkills);
         Assert.Contains("test", prompt);
         Assert.DoesNotContain("null", prompt);
     }
