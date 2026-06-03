@@ -20,7 +20,8 @@ public sealed class CapabilityCatalog
     public static CapabilityCatalog Create(
         IReadOnlyList<SkillDefinition> skills,
         IReadOnlyList<PromptModuleDefinition> promptModules,
-        IReadOnlyList<ITool> tools)
+        IReadOnlyList<ITool> tools,
+        McpToolCatalog? mcpToolCatalog = null)
     {
         var descriptors = new List<CapabilityDescriptor>();
 
@@ -72,7 +73,25 @@ public sealed class CapabilityCatalog
                 },
                 EstimatedPromptTokens = EstimateTokens(tool.Description + tool.ParameterSchema)
             });
+
+            if (tool is McpNativeTool mcpTool)
+            {
+                descriptors.AddRange(mcpTool.GetServerDescriptors());
+                if (mcpToolCatalog is not null)
+                {
+                    var mergedToolCatalog = mcpTool.GetCachedToolCatalog().Merge(mcpToolCatalog);
+                    descriptors.AddRange(mergedToolCatalog.ToCapabilityDescriptors());
+                    mcpToolCatalog = null;
+                }
+                else
+                {
+                    descriptors.AddRange(mcpTool.GetCachedToolCatalog().ToCapabilityDescriptors());
+                }
+            }
         }
+
+        if (mcpToolCatalog is not null)
+            descriptors.AddRange(mcpToolCatalog.ToCapabilityDescriptors());
 
         return new CapabilityCatalog(descriptors);
     }
