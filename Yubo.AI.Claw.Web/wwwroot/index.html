@@ -1,277 +1,839 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Yubo.AI.Claw - Test Console</title>
+<title>Yubo.AI.Claw Console</title>
 <style>
 :root {
-  --bg: #0d1117; --bg2: #161b22; --bg3: #21262d;
-  --border: #30363d; --text: #c9d1d9; --text2: #8b949e;
-  --accent: #58a6ff; --green: #3fb950; --red: #f85149; --orange: #d29922;
+  --bg: #0b1220;
+  --panel: rgba(15, 23, 42, 0.92);
+  --panel-strong: rgba(17, 24, 39, 0.98);
+  --panel-soft: rgba(30, 41, 59, 0.72);
+  --border: rgba(148, 163, 184, 0.18);
+  --border-strong: rgba(96, 165, 250, 0.35);
+  --text: #e5eefc;
+  --muted: #93a4bf;
+  --accent: #7dd3fc;
+  --accent-2: #38bdf8;
+  --green: #34d399;
+  --red: #f87171;
+  --orange: #fbbf24;
+  --shadow: 0 20px 50px rgba(2, 6, 23, 0.45);
 }
-* { margin: 0; padding: 0; box-sizing: border-box; }
-body { font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace; background: var(--bg); color: var(--text); height: 100vh; display: flex; flex-direction: column; font-size: 13px; }
-
-/* Header */
-.header { background: var(--bg2); padding: 10px 20px; display: flex; align-items: center; gap: 16px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
-.header .title { color: var(--accent); font-size: 15px; font-weight: 600; white-space: nowrap; }
-.header .sep { color: var(--border); }
-.header .info { color: var(--text2); font-size: 11px; }
-.header .spacer { flex: 1; }
-.btn { background: var(--bg3); color: var(--text); border: 1px solid var(--border); padding: 5px 12px; border-radius: 6px; cursor: pointer; font-family: inherit; font-size: 12px; }
-.btn:hover { background: var(--border); }
-.btn-danger { border-color: var(--red); color: var(--red); }
-.btn-danger:hover { background: var(--red); color: #fff; }
-
-/* Chat */
-.chat { flex: 1; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }
-
-.msg { max-width: 85%; animation: fadeIn .15s ease; }
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: "Cascadia Code", "Fira Code", "JetBrains Mono", monospace;
+  color: var(--text);
+  background:
+    radial-gradient(circle at top left, rgba(56, 189, 248, 0.16), transparent 28%),
+    radial-gradient(circle at top right, rgba(34, 197, 94, 0.10), transparent 22%),
+    linear-gradient(135deg, #020617 0%, #0f172a 45%, #111827 100%);
+  min-height: 100vh;
+}
+button, textarea, select, input {
+  font: inherit;
+}
+button {
+  cursor: pointer;
+}
+.shell {
+  display: grid;
+  grid-template-columns: minmax(380px, 1.3fr) minmax(420px, 1fr);
+  gap: 18px;
+  padding: 18px;
+  min-height: 100vh;
+}
+.column {
+  display: grid;
+  gap: 18px;
+  min-height: 0;
+}
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(18px);
+  overflow: hidden;
+  min-height: 0;
+}
+.panel-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+  background: linear-gradient(180deg, rgba(125, 211, 252, 0.08), rgba(125, 211, 252, 0));
+}
+.panel-title {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: .03em;
+}
+.panel-subtitle {
+  font-size: 11px;
+  color: var(--muted);
+}
+.panel-body {
+  padding: 16px;
+}
+.hero {
+  padding: 18px 20px;
+  background:
+    linear-gradient(140deg, rgba(56, 189, 248, 0.16), rgba(15, 23, 42, 0.05)),
+    linear-gradient(180deg, rgba(15, 23, 42, 0.95), rgba(15, 23, 42, 0.75));
+}
+.hero h1 {
+  margin: 0;
+  font-size: 22px;
+}
+.hero p {
+  margin: 10px 0 0;
+  color: var(--muted);
+  line-height: 1.6;
+  max-width: 70ch;
+}
+.hero-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+.metric {
+  background: rgba(15, 23, 42, 0.68);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 14px;
+  padding: 12px;
+}
+.metric .label {
+  font-size: 11px;
+  color: var(--muted);
+}
+.metric .value {
+  margin-top: 6px;
+  font-size: 16px;
+  color: var(--accent);
+}
+.chat-panel {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  min-height: 0;
+}
+.chat {
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 320px;
+  max-height: 46vh;
+}
+.msg { max-width: 90%; }
 .msg-user { align-self: flex-end; }
-.msg-assistant { align-self: flex-start; }
-.msg-tool { align-self: flex-start; max-width: 95%; }
-
-.msg-label { font-size: 11px; color: var(--text2); margin-bottom: 4px; display: flex; align-items: center; gap: 6px; }
-.msg-label .dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
-.msg-label .dot-user { background: var(--accent); }
-.msg-label .dot-ai { background: var(--green); }
-.msg-label .dot-tool { background: var(--orange); }
-
-.bubble-user { background: #1f3a5f; padding: 8px 14px; border-radius: 12px 12px 4px 12px; white-space: pre-wrap; word-break: break-word; }
-.bubble-ai { background: var(--bg2); border: 1px solid var(--border); padding: 8px 14px; border-radius: 12px 12px 12px 4px; white-space: pre-wrap; word-break: break-word; line-height: 1.6; }
-.bubble-tool { background: var(--bg2); border: 1px dashed var(--border); padding: 6px 14px; border-radius: 6px; font-size: 12px; }
-
-.bubble-ai .cursor { display: inline-block; width: 2px; height: 14px; background: var(--accent); animation: blink .8s infinite; vertical-align: text-bottom; margin-left: 2px; }
-
-.tool-status { display: inline-flex; align-items: center; gap: 4px; }
-.tool-status .spinner { display: inline-block; width: 10px; height: 10px; border: 2px solid var(--border); border-top-color: var(--orange); border-radius: 50%; animation: spin .6s linear infinite; }
-
-/* Input */
-.input-bar { padding: 12px 20px; background: var(--bg2); border-top: 1px solid var(--border); display: flex; gap: 10px; align-items: flex-end; flex-shrink: 0; }
-.input-bar textarea { flex: 1; background: var(--bg); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 10px 12px; resize: none; font-family: inherit; font-size: 13px; outline: none; min-height: 40px; max-height: 120px; line-height: 1.4; }
-.input-bar textarea:focus { border-color: var(--accent); }
-.input-bar textarea:disabled { opacity: .5; }
-.send-btn { background: var(--accent); color: #000; border: none; padding: 10px 20px; border-radius: 8px; cursor: pointer; font-family: inherit; font-size: 13px; font-weight: 600; white-space: nowrap; }
-.send-btn:hover { opacity: .85; }
-.send-btn:disabled { opacity: .4; cursor: not-allowed; }
-
-/* Error */
-.msg-error { align-self: center; color: var(--red); background: rgba(248,81,73,.1); padding: 8px 16px; border-radius: 8px; border: 1px solid rgba(248,81,73,.3); }
-
-/* Empty state */
-.empty { flex: 1; display: flex; align-items: center; justify-content: center; color: var(--text2); font-size: 14px; }
-.empty kbd { background: var(--bg3); border: 1px solid var(--border); padding: 2px 6px; border-radius: 4px; font-family: inherit; font-size: 12px; }
-
-@keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+.msg-assistant, .msg-tool { align-self: flex-start; }
+.msg-label {
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+}
+.dot-user { background: var(--accent-2); }
+.dot-ai { background: var(--green); }
+.dot-tool { background: var(--orange); }
+.bubble-user, .bubble-ai, .bubble-tool {
+  padding: 10px 13px;
+  border-radius: 14px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.6;
+}
+.bubble-user {
+  background: linear-gradient(135deg, rgba(14, 116, 144, 0.85), rgba(12, 74, 110, 0.85));
+  border-bottom-right-radius: 4px;
+}
+.bubble-ai {
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid var(--border);
+  border-bottom-left-radius: 4px;
+}
+.bubble-tool {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px dashed rgba(251, 191, 36, 0.35);
+}
+.cursor {
+  display: inline-block;
+  width: 2px;
+  height: 15px;
+  background: var(--accent);
+  margin-left: 2px;
+  vertical-align: text-bottom;
+  animation: blink .85s infinite;
+}
+.input-bar {
+  padding: 14px 16px 16px;
+  border-top: 1px solid var(--border);
+  display: grid;
+  gap: 10px;
+}
+textarea, input, select {
+  width: 100%;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 12px;
+  padding: 10px 12px;
+  outline: none;
+}
+textarea:focus, input:focus, select:focus {
+  border-color: var(--border-strong);
+  box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.12);
+}
+textarea {
+  resize: none;
+  min-height: 70px;
+  max-height: 160px;
+}
+.btn-row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.btn {
+  border: 1px solid var(--border);
+  background: rgba(30, 41, 59, 0.92);
+  color: var(--text);
+  padding: 9px 14px;
+  border-radius: 12px;
+}
+.btn-primary {
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.95), rgba(14, 165, 233, 0.92));
+  color: #03111c;
+  border: none;
+  font-weight: 700;
+}
+.btn-danger {
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+}
+.btn:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.stack {
+  display: grid;
+  gap: 12px;
+}
+.label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 11px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+.note {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.kv {
+  display: grid;
+  grid-template-columns: 90px 1fr;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.kv .k { color: var(--muted); }
+.pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.pill {
+  padding: 5px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(15, 23, 42, 0.75);
+}
+.pill.skill { color: #c4b5fd; }
+.pill.tool { color: #fcd34d; }
+.pill.mcp { color: #7dd3fc; }
+.pill.module { color: #86efac; }
+.list {
+  display: grid;
+  gap: 10px;
+}
+.card {
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.62);
+  border-radius: 14px;
+  padding: 12px;
+}
+.card h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+.card p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+.small {
+  font-size: 11px;
+  color: var(--muted);
+}
+.code {
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: rgba(2, 6, 23, 0.68);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  border-radius: 14px;
+  padding: 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  max-height: 240px;
+  overflow: auto;
+}
+.decision {
+  border-left: 3px solid rgba(125, 211, 252, 0.55);
+  padding-left: 10px;
+}
+.empty {
+  color: var(--muted);
+  font-size: 12px;
+  padding: 6px 0;
+}
+.status-ok { color: var(--green); }
+.status-warn { color: var(--orange); }
+.status-bad { color: var(--red); }
+.turn-context-list {
+  max-height: 320px;
+  overflow: auto;
+  display: grid;
+  gap: 10px;
+}
 @keyframes blink { 50% { opacity: 0; } }
-@keyframes spin { to { transform: rotate(360deg); } }
-
-::-webkit-scrollbar { width: 6px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: var(--bg3); border-radius: 3px; }
+@media (max-width: 1280px) {
+  .shell { grid-template-columns: 1fr; }
+  .hero-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .chat { max-height: none; }
+}
+@media (max-width: 720px) {
+  .hero-grid, .grid-2 { grid-template-columns: 1fr; }
+  .shell { padding: 12px; gap: 12px; }
+  .panel-header, .panel-body, .hero { padding-left: 14px; padding-right: 14px; }
+}
 </style>
 </head>
 <body>
+<div class="shell">
+  <div class="column">
+    <section class="panel hero">
+      <h1>Yubo.AI.Claw Turn Context Console</h1>
+      <p>这不是一个只会聊天的壳，而是用于观察 profile、skill、tool、MCP 和 turn-context 选择结果的工程控制台。现在可以直接看见 prompt preview 与最近的 turn-context snapshot，避免继续靠猜。</p>
+      <div class="hero-grid">
+        <div class="metric"><div class="label">Session</div><div class="value" id="metricSession">none</div></div>
+        <div class="metric"><div class="label">Profile</div><div class="value" id="metricProfile">loading</div></div>
+        <div class="metric"><div class="label">Tools</div><div class="value" id="metricTools">0</div></div>
+        <div class="metric"><div class="label">MCP Servers</div><div class="value" id="metricMcp">0</div></div>
+      </div>
+    </section>
 
-<div class="header">
-  <span class="title">Yubo.AI.Claw</span>
-  <span class="sep">|</span>
-  <span class="info" id="toolsInfo">tools: loading...</span>
-  <div class="spacer"></div>
-  <span class="info" id="stats">ready</span>
-  <span class="sep">|</span>
-  <button class="btn btn-danger" onclick="newSession()">New Session</button>
-</div>
-
-<div class="chat" id="chat">
-  <div class="empty" id="empty">
-    <span>Enter to send, Shift+Enter for newline</span>
+    <section class="panel chat-panel">
+      <div class="panel-header">
+        <div>
+          <div class="panel-title">Chat Stream</div>
+          <div class="panel-subtitle">保留主链路联调，避免配置台和真实执行分家。</div>
+        </div>
+        <div class="btn-row">
+          <button class="btn" id="reloadContextBtn">刷新 Turn Context</button>
+          <button class="btn btn-danger" id="newSessionBtn">新会话</button>
+        </div>
+      </div>
+      <div class="chat" id="chat">
+        <div class="empty" id="emptyChat">发送消息后，这里会同时展示流式回复和工具调用。</div>
+      </div>
+      <div class="input-bar">
+        <textarea id="input" placeholder="输入消息。这里最好问一个能触发 skill / tool / MCP 路由的真实问题。"></textarea>
+        <div class="btn-row">
+          <button class="btn-primary btn" id="sendBtn">发送</button>
+        </div>
+      </div>
+    </section>
   </div>
-</div>
 
-<div class="input-bar">
-  <textarea id="input" rows="1" placeholder="Type a message..." autofocus></textarea>
-  <button class="send-btn" id="sendBtn" onclick="sendMessage()">Send</button>
+  <div class="column">
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <div class="panel-title">Prompt Profile & Preview</div>
+          <div class="panel-subtitle">把 profile、session note、preview 放在一个地方，少一点盲配。</div>
+        </div>
+        <div class="btn-row">
+          <button class="btn" id="refreshCatalogBtn">刷新 Catalog</button>
+          <button class="btn" id="runPreviewBtn">运行 Preview</button>
+          <button class="btn" id="refreshMcpBtn">刷新 MCP Tools</button>
+        </div>
+      </div>
+      <div class="panel-body stack">
+        <div class="grid-2">
+          <div>
+            <label class="label" for="profileSelect">Profile</label>
+            <select id="profileSelect"></select>
+          </div>
+          <div>
+            <label class="label" for="sessionIdInput">Session ID</label>
+            <input id="sessionIdInput" placeholder="未创建会话时会自动生成" />
+          </div>
+        </div>
+        <div>
+          <label class="label" for="sessionPromptNote">Session Prompt Note</label>
+          <textarea id="sessionPromptNote" placeholder="这里的 note 会进入 turn-context 组装，也会影响 skill / MCP 选择。"></textarea>
+        </div>
+        <div>
+          <label class="label" for="previewMessage">Preview Message</label>
+          <textarea id="previewMessage" placeholder="给 preview 一个真实消息，不然决策结果没有参考价值。"></textarea>
+        </div>
+        <div class="btn-row">
+          <button class="btn" id="bindProfileBtn">绑定 Session/Profile</button>
+          <button class="btn" id="loadBindingBtn">读取 Binding</button>
+        </div>
+        <div class="note" id="bindingStatus">binding: waiting</div>
+        <div class="note" id="mcpRefreshStatus">mcp refresh: idle</div>
+        <div class="grid-2">
+          <div class="card">
+            <h3>Catalog Summary</h3>
+            <div class="kv"><div class="k">Modules</div><div id="catalogModules">-</div></div>
+            <div class="kv"><div class="k">Skills</div><div id="catalogSkills">-</div></div>
+            <div class="kv"><div class="k">Tools</div><div id="catalogTools">-</div></div>
+            <div class="kv"><div class="k">MCP Servers</div><div id="catalogMcp">-</div></div>
+            <div class="kv"><div class="k">MCP Tools</div><div id="catalogMcpTools">-</div></div>
+          </div>
+          <div class="card">
+            <h3>Profile Overrides</h3>
+            <div class="small" id="profileDescription">-</div>
+            <div class="code" id="profileOverrides">等待 profile 数据...</div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Preview Context</h3>
+          <div class="code" id="previewContext">等待 preview...</div>
+        </div>
+        <div class="card">
+          <h3>Preview Activation</h3>
+          <div class="stack">
+            <div><span class="label">Modules</span><div class="pills" id="previewModules"></div></div>
+            <div><span class="label">Indexed Skills</span><div class="pills" id="previewIndexedSkills"></div></div>
+            <div><span class="label">Expanded Skills</span><div class="pills" id="previewSkills"></div></div>
+            <div><span class="label">Tools</span><div class="pills" id="previewTools"></div></div>
+            <div><span class="label">MCP</span><div class="pills" id="previewMcp"></div></div>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <h3>MCP Descriptor Detail</h3>
+            <div class="list" id="previewMcpDescriptors"><div class="empty">运行 preview 后显示。</div></div>
+          </div>
+          <div class="card">
+            <h3>Budget Report</h3>
+            <div class="code" id="previewBudget">等待 preview...</div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Decisions</h3>
+          <div class="list" id="previewDecisions"><div class="empty">运行 preview 后显示决策原因。</div></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <div>
+          <div class="panel-title">Recent Turn Context</div>
+          <div class="panel-subtitle">从 session rollout 读最近几次 plan snapshot，验证 runtime 真实行为。</div>
+        </div>
+        <button class="btn" id="reloadTurnContextBtn">重新加载</button>
+      </div>
+      <div class="panel-body">
+        <div class="turn-context-list" id="turnContextList">
+          <div class="empty">还没有 turn-context 记录。</div>
+        </div>
+      </div>
+    </section>
+  </div>
 </div>
 
 <script>
 const $ = id => document.getElementById(id);
-let sessionId = null;
-let streaming = false;
+const state = {
+  sessionId: null,
+  streaming: false,
+  profiles: [],
+  selectedProfile: null,
+  catalog: null,
+  currentAiBubble: null,
+  statsTimer: null
+};
 
-// ── Auto-resize textarea ──────────────────────────────
-const textarea = $('input');
-textarea.addEventListener('input', () => {
-  textarea.style.height = 'auto';
-  textarea.style.height = Math.min(textarea.scrollHeight, 120) + 'px';
-});
-textarea.addEventListener('keydown', e => {
-  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
-});
+function esc(text) {
+  const div = document.createElement('div');
+  div.textContent = text ?? '';
+  return div.innerHTML;
+}
 
-// ── Load tools info ───────────────────────────────────
-fetch('/api/tools').then(r => r.json()).then(tools => {
-  $('toolsInfo').textContent = 'tools: ' + tools.map(t => t.name).join(', ');
-}).catch(() => { $('toolsInfo').textContent = 'tools: error'; });
+function ensureSessionId() {
+  const manual = $('sessionIdInput').value.trim();
+  if (manual) {
+    state.sessionId = manual;
+    return manual;
+  }
+  if (!state.sessionId) {
+    state.sessionId = crypto.randomUUID().replace(/-/g, '');
+  }
+  $('sessionIdInput').value = state.sessionId;
+  $('metricSession').textContent = state.sessionId.slice(0, 8);
+  return state.sessionId;
+}
 
-// ── Chat rendering ────────────────────────────────────
-let currentAiBubble = null;
+function setMetric(id, value) {
+  $(id).textContent = value;
+}
+
+function setPills(id, items, cls) {
+  const host = $(id);
+  if (!items || items.length === 0) {
+    host.innerHTML = '<div class="empty">none</div>';
+    return;
+  }
+  host.innerHTML = items.map(item => `<span class="pill ${cls}">${esc(item)}</span>`).join('');
+}
+
+function renderCode(id, obj) {
+  $(id).textContent = typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2);
+}
 
 function addUserMsg(text) {
-  $('empty')?.remove();
+  $('emptyChat')?.remove();
   const div = document.createElement('div');
   div.className = 'msg msg-user';
-  div.innerHTML = `<div class="msg-label"><span class="dot dot-user"></span>you</div><div class="bubble-user">${esc(text)}</div>`;
+  div.innerHTML = `<div class="msg-label"><span class="dot dot-user"></span>user</div><div class="bubble-user">${esc(text)}</div>`;
   $('chat').appendChild(div);
-  scrollBottom();
+  scrollChat();
 }
 
 function startAiMsg() {
   const div = document.createElement('div');
   div.className = 'msg msg-assistant';
-  div.innerHTML = `<div class="msg-label"><span class="dot dot-ai"></span>assistant</div><div class="bubble-ai"><span class="cursor"></span></div>`;
+  div.innerHTML = '<div class="msg-label"><span class="dot dot-ai"></span>assistant</div><div class="bubble-ai"><span class="cursor"></span></div>';
   $('chat').appendChild(div);
-  currentAiBubble = div.querySelector('.bubble-ai');
-  scrollBottom();
+  state.currentAiBubble = div.querySelector('.bubble-ai');
+  scrollChat();
 }
 
 function appendAiText(text) {
-  if (!currentAiBubble) startAiMsg();
-  // Remove cursor, append text, re-add cursor
-  const cursor = currentAiBubble.querySelector('.cursor');
+  if (!state.currentAiBubble) startAiMsg();
+  const cursor = state.currentAiBubble.querySelector('.cursor');
   if (cursor) cursor.remove();
-  currentAiBubble.appendChild(document.createTextNode(text));
-  const c = document.createElement('span');
-  c.className = 'cursor';
-  currentAiBubble.appendChild(c);
-  scrollBottom();
+  state.currentAiBubble.appendChild(document.createTextNode(text));
+  const nextCursor = document.createElement('span');
+  nextCursor.className = 'cursor';
+  state.currentAiBubble.appendChild(nextCursor);
+  scrollChat();
 }
 
 function finalizeAiMsg() {
-  if (!currentAiBubble) return;
-  const cursor = currentAiBubble.querySelector('.cursor');
-  if (cursor) cursor.remove();
-  currentAiBubble = null;
+  if (!state.currentAiBubble) return;
+  state.currentAiBubble.querySelector('.cursor')?.remove();
+  state.currentAiBubble = null;
 }
 
 function addToolMsg(name, status) {
   const div = document.createElement('div');
   div.className = 'msg msg-tool';
-  const statusHtml = status === 'running'
-    ? `<span class="spinner"></span> running`
-    : `<span style="color:var(--green)">done</span>`;
-  div.innerHTML = `<div class="msg-label"><span class="dot dot-tool"></span>tool: ${esc(name)}</div><div class="bubble-tool"><span class="tool-status">${statusHtml}</span></div>`;
   div.dataset.toolName = name;
+  div.innerHTML = `<div class="msg-label"><span class="dot dot-tool"></span>tool: ${esc(name)}</div><div class="bubble-tool">${esc(status)}</div>`;
   $('chat').appendChild(div);
-  scrollBottom();
+  scrollChat();
 }
 
 function updateToolMsg(name, status) {
-  const msgs = $('chat').querySelectorAll('.msg-tool');
-  for (const m of msgs) {
-    if (m.dataset.toolName === name) {
-      const statusEl = m.querySelector('.tool-status');
-      if (statusEl) {
-        statusEl.innerHTML = status === 'running'
-          ? `<span class="spinner"></span> running`
-          : `<span style="color:var(--green)">done</span>`;
-      }
-      return;
+  for (const el of $('chat').querySelectorAll('.msg-tool')) {
+    if (el.dataset.toolName === name) {
+      el.querySelector('.bubble-tool').textContent = status;
+      break;
     }
   }
 }
 
-function addErrorMsg(text) {
+function addSystemMsg(text, cls = 'status-warn') {
   const div = document.createElement('div');
-  div.className = 'msg-error';
-  div.textContent = text;
+  div.className = 'msg msg-assistant';
+  div.innerHTML = `<div class="msg-label"><span class="dot dot-ai"></span>system</div><div class="bubble-ai ${cls}">${esc(text)}</div>`;
   $('chat').appendChild(div);
-  scrollBottom();
+  scrollChat();
 }
 
-function scrollBottom() {
+function scrollChat() {
   const chat = $('chat');
   chat.scrollTop = chat.scrollHeight;
 }
 
-function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
-
-// ── Stats polling ─────────────────────────────────────
-let statsInterval = null;
-function startStatsPolling() {
-  if (statsInterval) clearInterval(statsInterval);
-  statsInterval = setInterval(() => {
-    if (!sessionId) return;
-    fetch(`/api/sessions/${sessionId}/stats`).then(r => r.json()).then(s => {
-      $('stats').textContent = `in:${s.totalInputTokens} out:${s.totalOutputTokens} turns:${s.historyCount}`;
-    }).catch(() => {});
-  }, 3000);
+async function fetchJson(url, options) {
+  const response = await fetch(url, options);
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(`${response.status} ${text}`);
+  }
+  return response.json();
 }
 
-// ── Send message ──────────────────────────────────────
-async function sendMessage() {
-  const text = textarea.value.trim();
-  if (!text || streaming) return;
+async function loadCatalog() {
+  const catalog = await fetchJson('/api/prompt-management/catalog');
+  state.catalog = catalog;
+  setMetric('metricTools', String(catalog.tools?.length ?? 0));
+  setMetric('metricMcp', String(catalog.mcpCapabilities?.length ?? 0));
+  $('catalogModules').textContent = String(catalog.promptModules?.length ?? 0);
+  $('catalogSkills').textContent = String(catalog.skills?.length ?? 0);
+  $('catalogTools').textContent = (catalog.tools || []).map(x => x.name).join(', ') || '-';
+  $('catalogMcp').textContent = (catalog.mcpCapabilities || []).map(x => x.name).join(', ') || '-';
+  $('catalogMcpTools').textContent = (catalog.mcpTools || []).map(x => x.name).join(', ') || '-';
+}
 
-  textarea.value = '';
-  textarea.style.height = 'auto';
-  streaming = true;
-  $('sendBtn').disabled = true;
-  textarea.disabled = true;
+async function loadProfiles() {
+  const profiles = await fetchJson('/api/prompt-management/profiles');
+  state.profiles = profiles;
+  const select = $('profileSelect');
+  select.innerHTML = profiles.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+  const selectedId = state.selectedProfile?.id || profiles[0]?.id;
+  if (selectedId) {
+    select.value = selectedId;
+    await selectProfile(selectedId);
+  }
+}
 
-  addUserMsg(text);
+async function selectProfile(profileId) {
+  const profile = await fetchJson(`/api/prompt-management/profiles/${encodeURIComponent(profileId)}`);
+  state.selectedProfile = profile;
+  setMetric('metricProfile', profile.name || profile.id);
+  $('profileDescription').textContent = profile.description || 'no description';
+  renderCode('profileOverrides', {
+    EnabledSkills: profile.enabledSkills,
+    DisabledSkills: profile.disabledSkills,
+    ToolExposureOverrides: profile.toolExposureOverrides,
+    McpServerOverrides: profile.mcpServerOverrides,
+    EnabledPromptModules: profile.enabledPromptModules,
+    DisabledPromptModules: profile.disabledPromptModules
+  });
+}
 
-  if (!sessionId) {
-    sessionId = crypto.randomUUID().replace(/-/g, '');
-    startStatsPolling();
+async function runPreview() {
+  const profileId = $('profileSelect').value;
+  if (!profileId) {
+    addSystemMsg('没有可用 profile，先检查 prompt-management profiles。', 'status-bad');
+    return;
   }
 
+  const preview = await fetchJson(`/api/prompt-management/profiles/${encodeURIComponent(profileId)}/preview`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      message: $('previewMessage').value,
+      sessionId: $('sessionIdInput').value.trim() || state.sessionId,
+      sessionPromptNote: $('sessionPromptNote').value,
+      preferFullSkillSet: false
+    })
+  });
+
+  renderCode('previewContext', {
+    SessionId: preview.sessionId || null,
+    GoalState: preview.goalState || null,
+    GoalDescription: preview.goalDescription || null,
+    SessionPromptNote: preview.sessionPromptNote || null,
+    WorkingDirectory: preview.workingDirectory || null,
+    RecentUserMessages: preview.recentUserMessages || [],
+    RecentActivatedSkills: preview.recentActivatedSkills || [],
+    RecentActivatedTools: preview.recentActivatedTools || [],
+    RecentActivatedMcpCapabilities: preview.recentActivatedMcpCapabilities || []
+  });
+  setPills('previewModules', preview.activeModules, 'module');
+  setPills('previewIndexedSkills', preview.indexedSkills, 'skill');
+  setPills('previewSkills', preview.activeSkills, 'skill');
+  setPills('previewTools', preview.activeTools, 'tool');
+  setPills('previewMcp', preview.activeMcpCapabilities, 'mcp');
+  renderCode('previewBudget', preview.budgetReport || {});
+
+  const mcpDescriptors = preview.activeMcpCapabilityDescriptors || [];
+  $('previewMcpDescriptors').innerHTML = mcpDescriptors.length
+    ? mcpDescriptors.map(d => `
+      <div class="card">
+        <h3>${esc(d.name)}</h3>
+        <p>${esc(d.description || '')}</p>
+        <div class="small">kind: ${esc(d.kind)} | source: ${esc(d.source || '-')}</div>
+      </div>`).join('')
+    : '<div class="empty">本次 preview 没选中 MCP capability。</div>';
+
+  const decisions = preview.decisions || [];
+  $('previewDecisions').innerHTML = decisions.length
+    ? decisions.map(d => `
+      <div class="card decision">
+        <h3>${esc(d.category)} / ${esc(d.target)} / ${esc(d.action)}</h3>
+        <p>${esc(d.reason)}</p>
+      </div>`).join('')
+    : '<div class="empty">没有决策记录。</div>';
+}
+
+async function bindProfile() {
+  const sessionId = ensureSessionId();
+  const payload = {
+    profileId: $('profileSelect').value,
+    sessionPromptNote: $('sessionPromptNote').value
+  };
+  const result = await fetchJson(`/api/prompt-management/sessions/${encodeURIComponent(sessionId)}/binding`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  $('bindingStatus').textContent = `binding: ${result.sessionId} -> ${result.profileId}`;
+}
+
+async function loadBinding() {
+  const sessionId = ensureSessionId();
+  const result = await fetchJson(`/api/prompt-management/sessions/${encodeURIComponent(sessionId)}/binding`);
+  $('profileSelect').value = result.profileId || $('profileSelect').value;
+  $('sessionPromptNote').value = result.sessionPromptNote || '';
+  if (result.profileId) await selectProfile(result.profileId);
+  $('bindingStatus').textContent = `binding: ${result.sessionId} -> ${result.profileId || '(none)'}`;
+}
+
+async function refreshMcpCatalog() {
+  $('mcpRefreshStatus').textContent = 'mcp refresh: running';
+  $('refreshMcpBtn').disabled = true;
   try {
-    const res = await fetch('/api/chat/stream', {
+    const result = await fetchJson('/api/prompt-management/mcp/refresh', {
+      method: 'POST'
+    });
+    await loadCatalog();
+    const refreshed = result.refreshedServers || [];
+    const failed = result.failedServers || [];
+    const descriptors = result.toolDescriptors || [];
+    $('mcpRefreshStatus').textContent =
+      `mcp refresh: ok | servers=${refreshed.length} | failed=${failed.length} | tools=${descriptors.length}`;
+  } catch (error) {
+    $('mcpRefreshStatus').textContent = `mcp refresh: failed | ${error.message}`;
+    throw error;
+  } finally {
+    $('refreshMcpBtn').disabled = false;
+  }
+}
+async function loadTurnContext() {
+  const sessionId = $('sessionIdInput').value.trim() || state.sessionId;
+  if (!sessionId) {
+    $('turnContextList').innerHTML = '<div class="empty">还没有 session，先发一条消息或手动填 Session ID。</div>';
+    return;
+  }
+
+  const data = await fetchJson(`/api/sessions/${encodeURIComponent(sessionId)}/turn-context?limit=8`);
+  const items = data.items || [];
+  $('turnContextList').innerHTML = items.length
+    ? items.map(item => {
+        const plan = item.plan || {};
+        return `
+          <div class="card">
+            <h3>Turn ${item.turnNumber} · ${new Date(item.timestamp).toLocaleString()}</h3>
+            <div class="small">profile: ${esc(plan.appliedProfileId || '-')} | input: ${item.totalInputTokens} | output: ${item.totalOutputTokens}</div>
+            <div class="small">message: ${esc(plan.message || '')}</div>
+            <div class="small">recent skills: ${esc((plan.recentActivatedSkills || []).join(', ') || '-')}</div>
+            <div class="small">recent tools: ${esc((plan.recentActivatedTools || []).join(', ') || '-')}</div>
+            <div class="small">recent mcp: ${esc((plan.recentActivatedMcpCapabilities || []).join(', ') || '-')}</div>
+            <div class="pills" style="margin-top:8px;">${(plan.expandedSkills || []).map(x => `<span class="pill skill">${esc(x)}</span>`).join('') || '<span class="empty">no expanded skills</span>'}</div>
+            <div class="pills" style="margin-top:8px;">${(plan.visibleTools || []).map(x => `<span class="pill tool">${esc(x)}</span>`).join('') || '<span class="empty">no visible tools</span>'}</div>
+            <div class="pills" style="margin-top:8px;">${(plan.mcpCapabilities || []).map(x => `<span class="pill mcp">${esc(x)}</span>`).join('') || '<span class="empty">no mcp</span>'}</div>
+            <div class="code" style="margin-top:10px; max-height:180px;">${esc(JSON.stringify(plan.decisions || [], null, 2))}</div>
+          </div>`;
+      }).join('')
+    : '<div class="empty">这个 session 还没有 turn-context snapshot。</div>';
+}
+
+function startStatsPolling() {
+  if (state.statsTimer) clearInterval(state.statsTimer);
+  state.statsTimer = setInterval(async () => {
+    const sessionId = state.sessionId;
+    if (!sessionId) return;
+    try {
+      const stats = await fetchJson(`/api/sessions/${encodeURIComponent(sessionId)}/stats`);
+      setMetric('metricSession', sessionId.slice(0, 8));
+      setMetric('metricTools', String(state.catalog?.tools?.length ?? 0));
+      $('bindingStatus').textContent = `binding: ${sessionId} | turns=${stats.historyCount} | in=${stats.totalInputTokens} | out=${stats.totalOutputTokens}`;
+    } catch {}
+  }, 4000);
+}
+
+async function sendMessage() {
+  const text = $('input').value.trim();
+  if (!text || state.streaming) return;
+
+  const sessionId = ensureSessionId();
+  state.streaming = true;
+  $('sendBtn').disabled = true;
+  $('input').disabled = true;
+  addUserMsg(text);
+  $('input').value = '';
+
+  try {
+    const response = await fetch('/api/chat/stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message: text, sessionId })
     });
 
-    if (!res.ok) {
-      const err = await res.text();
-      addErrorMsg(`HTTP ${res.status}: ${err}`);
-      return;
+    if (!response.ok) {
+      throw new Error(await response.text());
     }
 
-    const reader = res.body.getReader();
+    const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
 
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split('\n');
-      buffer = lines.pop();
-
+      buffer = lines.pop() || '';
       for (const line of lines) {
         if (!line.startsWith('data: ')) continue;
         try {
-          const evt = JSON.parse(line.slice(6));
-          handleEvent(evt);
+          handleEvent(JSON.parse(line.slice(6)));
         } catch {}
       }
     }
-    // Process remaining buffer
-    if (buffer.startsWith('data: ')) {
-      try { handleEvent(JSON.parse(buffer.slice(6))); } catch {}
-    }
-  } catch (err) {
-    addErrorMsg(err.message);
+  } catch (error) {
+    addSystemMsg(`chat error: ${error.message}`, 'status-bad');
   } finally {
     finalizeAiMsg();
-    streaming = false;
+    state.streaming = false;
     $('sendBtn').disabled = false;
-    textarea.disabled = false;
-    textarea.focus();
+    $('input').disabled = false;
+    $('input').focus();
+    startStatsPolling();
+    loadTurnContext().catch(() => {});
   }
 }
 
@@ -284,15 +846,12 @@ function handleEvent(evt) {
       finalizeAiMsg();
       addToolMsg(evt.toolName, 'running');
       break;
-    case 'tool_delta':
-      // Tool streaming output (not shown in detail for now)
-      break;
     case 'tool_completed':
       updateToolMsg(evt.toolName, 'done');
       break;
     case 'error':
       finalizeAiMsg();
-      addErrorMsg(evt.text || 'Unknown error');
+      addSystemMsg(evt.text || 'unknown error', 'status-bad');
       break;
     case 'complete':
       finalizeAiMsg();
@@ -300,15 +859,53 @@ function handleEvent(evt) {
   }
 }
 
-// ── New session ───────────────────────────────────────
-function newSession() {
-  if (streaming) return;
-  if (sessionId) fetch(`/api/sessions/${sessionId}`, { method: 'DELETE' }).catch(() => {});
-  sessionId = null;
-  $('chat').innerHTML = '<div class="empty" id="empty"><span>Enter to send, Shift+Enter for newline</span></div>';
-  $('stats').textContent = 'ready';
-  textarea.focus();
+function resetSession() {
+  if (state.streaming) return;
+  state.sessionId = null;
+  $('sessionIdInput').value = '';
+  $('metricSession').textContent = 'none';
+  $('chat').innerHTML = '<div class="empty" id="emptyChat">发送消息后，这里会同时展示流式回复和工具调用。</div>';
+  $('turnContextList').innerHTML = '<div class="empty">新 session 还没有 turn-context snapshot。</div>';
 }
+
+$('input').addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault();
+    sendMessage();
+  }
+});
+$('sendBtn').addEventListener('click', sendMessage);
+$('newSessionBtn').addEventListener('click', resetSession);
+$('refreshCatalogBtn').addEventListener('click', async () => {
+  await loadCatalog();
+  await loadProfiles();
+});
+$('refreshMcpBtn').addEventListener('click', refreshMcpCatalog);
+$('runPreviewBtn').addEventListener('click', runPreview);
+$('bindProfileBtn').addEventListener('click', bindProfile);
+$('loadBindingBtn').addEventListener('click', loadBinding);
+$('reloadTurnContextBtn').addEventListener('click', loadTurnContext);
+$('reloadContextBtn').addEventListener('click', loadTurnContext);
+$('profileSelect').addEventListener('change', event => selectProfile(event.target.value));
+
+(async function init() {
+  try {
+    await loadCatalog();
+    await loadProfiles();
+    $('bindingStatus').textContent = 'binding: ready';
+  } catch (error) {
+    addSystemMsg(`init error: ${error.message}`, 'status-bad');
+  }
+})();
 </script>
 </body>
 </html>
+
+
+
+
+
+
+
+
+
