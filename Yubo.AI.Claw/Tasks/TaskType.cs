@@ -4,5 +4,6 @@ public enum TaskType
 {
     Todo,
     Delegation,
-    Process
+    Process,
+    Scheduled
 }
