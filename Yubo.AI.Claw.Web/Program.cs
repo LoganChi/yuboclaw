@@ -85,6 +85,7 @@ var toolingConfig = new ToolingConfig
 };
 
 var taskRegistry = new TaskRegistry();
+var scheduledTaskStore = new ScheduledTaskStore(memoryStore);
 var goalConfig = new GoalConfig
 {
     MaxTurns = int.TryParse(config["Goal:MaxTurns"], out var maxTurns) ? maxTurns : 100,
@@ -106,6 +107,7 @@ var tools = new List<ITool>
     new CreateGoalTool(goalStore, goalConfig),
     new GetGoalTool(goalStore),
     new UpdateGoalTool(goalStore, goalConfig),
+    new ScheduleTaskTool(scheduledTaskStore, taskRegistry),
 };
 
 var mcpServers = config.GetSection("McpServers").Get<Dictionary<string, McpServerConfig>>()
@@ -238,6 +240,30 @@ if (feishuChannel is not null)
 app.MapChatStream(runtimeFactory, goalStore, sessionManager, rolloutStore);
 app.MapSessionApi(sessionManager, tools, goalStore);
 app.MapGoalApi(goalStore);
+
+// 定时任务调度
+FeishuCliTool? feishuCliTool = tools.OfType<FeishuCliTool>().FirstOrDefault();
+var schedulingEnabled = !bool.TryParse(config["Scheduling:Enabled"], out var se) || se;
+var maxConcurrentTasks = int.TryParse(config["Scheduling:MaxConcurrentTasks"], out var mct) ? mct : 3;
+var pollIntervalSeconds = int.TryParse(config["Scheduling:PollIntervalSeconds"], out var pis) ? pis : 10;
+
+// 替换 ScheduleTaskTool 为带 FeishuCliTool 的版本（在 tools 列表构建之后）
+var idx = tools.FindIndex(t => t.Name == "manage_scheduled_task");
+if (idx >= 0)
+    tools[idx] = new ScheduleTaskTool(scheduledTaskStore, taskRegistry, feishuCliTool);
+
+if (schedulingEnabled)
+{
+    var schedulerService = new SchedulerService(
+        scheduledTaskStore, sessionManager, runtimeFactory,
+        feishuCliTool, taskRegistry, maxConcurrentTasks, pollIntervalSeconds);
+
+    builder.Services.AddSingleton<SchedulerService>(_ => schedulerService);
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<SchedulerService>());
+    app.MapScheduledTaskApi(scheduledTaskStore, schedulerService);
+
+    app.Lifetime.ApplicationStopping.Register(() => schedulerService.Dispose());
+}
 Func<CancellationToken, ValueTask> reloadPromptAssets = async ct =>
 {
     skills = SkillLoader.LoadFromDirectory(skillsDir);
