@@ -30,7 +30,10 @@ public sealed class EditFileTool : ITool, IToolActionDescriptorProvider
             return "Error: 'path' is required.";
 
         if (!ToolPathPolicy.IsWriteAllowed(_config, path))
-            return $"Error: Write access denied for path: {path}";
+        {
+            var allowed = string.Join(", ", _config.AllowedWriteRoots);
+            return $"Error: Write access denied for path: {path}. Allowed write directories: {allowed}";
+        }
 
         if (!File.Exists(path))
             return $"Error: File not found: {path}";

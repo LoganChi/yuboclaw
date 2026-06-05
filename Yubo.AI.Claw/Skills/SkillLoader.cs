@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Yubo.AI.Claw;
 
@@ -120,6 +121,9 @@ public static class SkillLoader
         description ??= "";
         body = body.Replace("{baseDir}", skillDir);
 
+        // 自动内联 SKILL.md 中引用的子文件（如 [text](pptxgenjs.md)）
+        body = InlineReferencedFiles(body, skillDir);
+
         var metadata = ParseMetadata(metadataJson);
 
         return new SkillDefinition
@@ -134,6 +138,55 @@ public static class SkillLoader
             Priority = priority ?? (metadata.Always ? 100 : 0),
             Scope = scope ?? SkillScope.Project
         };
+    }
+
+    // ── 子文件内联 ──────────────────────────────────────────
+
+    /// <summary>
+    /// 扫描 body 中的 markdown 链接引用（如 [text](file.md)），
+    /// 将本地存在的文件内容内联到 body 中，避免 AI 浪费步数去查找。
+    /// 同时也将相对路径的代码引用（如 scripts/xxx.py）替换为绝对路径。
+    /// </summary>
+    private static string InlineReferencedFiles(string body, string skillDir)
+    {
+        // 匹配 [任意文本](相对路径) 且不含 http:// https:// 的链接
+        var linkPattern = new Regex(@"\[([^\]]+)\]\((?!https?://)([^)]+)\)");
+
+        var alreadyInlined = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string result = body;
+
+        result = linkPattern.Replace(result, match =>
+        {
+            var linkText = match.Groups[1].Value;
+            var linkTarget = match.Groups[2].Value;
+
+            // 跳过锚点链接和外部 URL
+            if (linkTarget.StartsWith('#') || linkTarget.StartsWith("mailto:"))
+                return match.Value;
+
+            var fullPath = Path.GetFullPath(Path.Combine(skillDir, linkTarget));
+
+            if (!File.Exists(fullPath))
+                return match.Value; // 文件不存在，保留原始链接
+
+            var ext = Path.GetExtension(fullPath).ToLowerInvariant();
+
+            // .md 文件：内联完整内容
+            if (ext == ".md")
+            {
+                if (alreadyInlined.Contains(fullPath))
+                    return $"*(see {linkText} above)*";
+                alreadyInlined.Add(fullPath);
+
+                var fileContent = File.ReadAllText(fullPath).Trim();
+                return $"\n\n---\n\n## {linkText} ({linkTarget})\n\n{fileContent}\n\n---\n\n";
+            }
+
+            // 其他文件类型（如 .py, .js）：替换为绝对路径
+            return $"[{linkText}]({fullPath})";
+        });
+
+        return result;
     }
 
     private static string[] ParseStringArray(string value)

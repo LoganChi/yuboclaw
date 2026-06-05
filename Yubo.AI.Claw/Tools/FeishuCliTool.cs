@@ -16,10 +16,11 @@ public sealed class FeishuCliTool : ITool
 
     public string Name => "feishu_cli";
     public string Description =>
-        "Operate Feishu/Lark cloud documents, spreadsheets, wiki via CLI. " +
+        "Operate Feishu/Lark cloud documents, spreadsheets, wiki, and file sharing via CLI. " +
         "Actions: search_docs, read_doc, create_doc, update_doc, create_markdown, " +
-        "insert_media, read_sheet, search_wiki. " +
-        "For reports, use create_doc to create a cloud document, then insert_media to add images.";
+        "insert_media, read_sheet, search_wiki, upload_file. " +
+        "For reports, use create_doc to create a cloud document, then insert_media to add images. " +
+        "To deliver generated files (PPTX, PDF, etc.), use upload_file to upload to Drive and get a shareable link.";
 
     public string ParameterSchema => """
         {
@@ -27,7 +28,7 @@ public sealed class FeishuCliTool : ITool
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["search_docs", "read_doc", "create_doc", "update_doc", "create_markdown", "insert_media", "read_sheet", "search_wiki"],
+                    "enum": ["search_docs", "read_doc", "create_doc", "update_doc", "create_markdown", "insert_media", "read_sheet", "search_wiki", "upload_file"],
                     "description": "The operation to perform"
                 },
                 "query": { "type": "string", "description": "Search keyword for search_docs / search_wiki" },
@@ -46,7 +47,8 @@ public sealed class FeishuCliTool : ITool
                 "sheet_id": { "type": "string", "description": "Sheet ID within spreadsheet" },
                 "range": { "type": "string", "description": "Cell range for read_sheet, e.g. 'A1:C10'" },
                 "max_results": { "type": "integer", "description": "Max items for search actions (default: 10)" },
-                "format": { "type": "string", "enum": ["json", "pretty"], "description": "Output format (default: json)" }
+                "format": { "type": "string", "enum": ["json", "pretty"], "description": "Output format (default: json)" },
+                "folder_token": { "type": "string", "description": "Target folder token for upload_file (optional, defaults to Drive root)" }
             },
             "required": ["action"]
         }
@@ -68,7 +70,8 @@ public sealed class FeishuCliTool : ITool
             "insert_media" => await RunInsertMediaAsync(root, ct),
             "read_sheet" => await RunCliAsync(BuildReadSheetArgs(root), ct),
             "search_wiki" => await RunCliAsync(BuildSearchWikiArgs(root), ct),
-            _ => ToolJson.Error($"Unknown action '{action}'. Supported: search_docs, read_doc, create_doc, update_doc, create_markdown, insert_media, read_sheet, search_wiki")
+            "upload_file" => await RunUploadFileAsync(root, ct),
+            _ => ToolJson.Error($"Unknown action '{action}'. Supported: search_docs, read_doc, create_doc, update_doc, create_markdown, insert_media, read_sheet, search_wiki, upload_file")
         };
     }
 
@@ -156,6 +159,32 @@ public sealed class FeishuCliTool : ITool
             sb.Append($" --selection-with-ellipsis \"{EscapeArg(selection)}\"");
         if (!string.IsNullOrEmpty(align))
             sb.Append($" --align {align}");
+
+        return await RunCliAsync(sb.ToString(), ct, workingDirectory: dir, maxRetries: MaxRetries);
+    }
+
+    /// <summary>upload_file：上传本地文件到飞书云盘，返回文件链接。</summary>
+    private static async Task<string> RunUploadFileAsync(JsonElement root, CancellationToken ct)
+    {
+        var filePath = root.GetString("file_path") ?? "";
+        var folderToken = root.GetString("folder_token");
+
+        if (string.IsNullOrWhiteSpace(filePath))
+            return ToolJson.Error("file_path is required for upload_file.");
+        if (!File.Exists(filePath))
+            return ToolJson.Error($"File not found: {filePath}");
+
+        // lark CLI 要求 cwd-relative path（absolute paths and .. are rejected）
+        var dir = Path.GetDirectoryName(filePath);
+        var fileName = Path.GetFileName(filePath);
+        if (string.IsNullOrEmpty(dir)) dir = ".";
+        var relativeFile = $"./{fileName}";
+
+        var sb = new StringBuilder();
+        sb.Append($"drive +upload --file \"{EscapeArg(relativeFile)}\"");
+        if (!string.IsNullOrEmpty(folderToken))
+            sb.Append($" --folder-token {EscapeArg(folderToken)}");
+        sb.Append(" --as user");
 
         return await RunCliAsync(sb.ToString(), ct, workingDirectory: dir, maxRetries: MaxRetries);
     }

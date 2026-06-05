@@ -204,7 +204,7 @@ var runtimeFactory = new TurnContextRuntimeFactory(
     turnContextAssembler,
     compactionPolicy,
     maxHistoryTurns: 30,
-    maxIterations: 30);
+    maxIterations: 80);
 
 var sessionManager = new SessionManager(memoryStore, rolloutStore);
 var chatLocks = new ConcurrentDictionary<string, SemaphoreSlim>();
@@ -247,6 +247,7 @@ Func<CancellationToken, ValueTask> reloadPromptAssets = async ct =>
     capabilityCatalog = CapabilityCatalog.Create(skills, promptModules, tools, mcpToolCatalog);
 };
 app.MapPromptManagementApi(promptManagementService, sessionManager, goalStore, reloadPromptAssets);
+app.MapSkillStoreApi(skillsDir, reloadPromptAssets);
 
 app.Lifetime.ApplicationStopping.Register(async () => await rolloutStore.CloseAllAsync());
 

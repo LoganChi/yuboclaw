@@ -14,7 +14,9 @@ public sealed class ShellTool : ITool, IToolActionDescriptorProvider
     public ShellTool(ToolingConfig config) => _config = config;
 
     public string Name => "shell";
-    public string Description => "Execute a shell command on the local machine.";
+    public string Description => OperatingSystem.IsWindows()
+        ? "Execute a PowerShell command on Windows. IMPORTANT: Use PowerShell syntax only — $env:VAR for env vars, Select-String instead of grep, Get-Command instead of which. Do NOT use Unix commands (grep, tail, which, ls, 2>/dev/null, &&, ||). Chain commands with semicolons."
+        : "Execute a shell command on the local machine (bash/sh).";
     public string ParameterSchema =>
         """{"type":"object","properties":{"command":{"type":"string","description":"The shell command to execute"},"timeout_seconds":{"type":"integer","description":"Timeout in seconds (default 30)"}},"required":["command"]}""";
 
@@ -49,7 +51,7 @@ public sealed class ShellTool : ITool, IToolActionDescriptorProvider
         {
             psi.ArgumentList.Add("-NoProfile");
             psi.ArgumentList.Add("-Command");
-            psi.ArgumentList.Add(command);
+            psi.ArgumentList.Add("$OutputEncoding = [Console]::OutputEncoding = [Text.Encoding]::UTF8; " + command);
         }
         else
         {

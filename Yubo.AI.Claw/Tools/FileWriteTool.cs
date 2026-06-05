@@ -26,7 +26,10 @@ public sealed class FileWriteTool : ITool, IToolActionDescriptorProvider
         var content = doc.RootElement.GetProperty("content").GetString()!;
 
         if (!ToolPathPolicy.IsWriteAllowed(_config, path))
-            return $"Error: Write access denied for path: {path}";
+        {
+            var allowed = string.Join(", ", _config.AllowedWriteRoots);
+            return $"Error: Write access denied for path: {path}. Allowed write directories: {allowed}";
+        }
 
         var dir = Path.GetDirectoryName(Path.GetFullPath(path));
         if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
