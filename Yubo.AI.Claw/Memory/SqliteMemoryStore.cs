@@ -141,6 +141,16 @@ public sealed class SqliteMemoryStore : IMemoryStore
             .ToListAsync(ct);
     }
 
+    public async ValueTask<IReadOnlyList<(string Key, string Content)>> LoadNotesWithPrefixAsync(string prefix, CancellationToken ct)
+    {
+        await using var db = await _factory.CreateDbContextAsync(ct);
+        return await db.Notes
+            .Where(n => n.Key.StartsWith(prefix))
+            .Select(n => new ValueTuple<string, string>(n.Key, n.Content))
+            .OrderBy(t => t.Item1)
+            .ToListAsync(ct);
+    }
+
     // ── 搜索与维护 ────────────────────────────────────────────
 
     public async ValueTask<IReadOnlyList<NoteSearchResult>> SearchNotesAsync(
@@ -244,6 +254,7 @@ public sealed class SqliteMemoryStore : IMemoryStore
             TotalInputTokens = row.TotalInputTokens,
             TotalOutputTokens = row.TotalOutputTokens,
             LastKnownContextTokens = row.LastKnownContextTokens,
+            LastActivityTime = row.LastActivityTime,
             History = history,
             UpdatedAt = row.UpdatedAt
         };
@@ -267,6 +278,7 @@ public sealed class SqliteMemoryStore : IMemoryStore
             TotalInputTokens = dto.TotalInputTokens,
             TotalOutputTokens = dto.TotalOutputTokens,
             LastKnownContextTokens = dto.LastKnownContextTokens,
+            LastActivityTime = dto.LastActivityTime,
             HistoryJson = historyJson,
             CreatedAt = dto.UpdatedAt > 0 ? dto.UpdatedAt : now,
             UpdatedAt = now

@@ -14,6 +14,20 @@ public interface IMemoryStore
     ValueTask DeleteNoteAsync(string key, CancellationToken ct);
     ValueTask<IReadOnlyList<string>> ListNotesWithPrefixAsync(string prefix, CancellationToken ct);
 
+    // Note 批量操作
+    async ValueTask<IReadOnlyList<(string Key, string Content)>> LoadNotesWithPrefixAsync(string prefix, CancellationToken ct)
+    {
+        var keys = await ListNotesWithPrefixAsync(prefix, ct);
+        var results = new List<(string, string)>();
+        foreach (var key in keys)
+        {
+            var content = await LoadNoteAsync(key, ct);
+            if (content is not null)
+                results.Add((key, content));
+        }
+        return results;
+    }
+
     // 搜索与维护
     ValueTask<IReadOnlyList<NoteSearchResult>> SearchNotesAsync(string query, string? prefix, int limit, CancellationToken ct);
     ValueTask<int> SweepAsync(CancellationToken ct);
