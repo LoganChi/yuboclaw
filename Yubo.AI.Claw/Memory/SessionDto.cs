@@ -11,6 +11,7 @@ public sealed class SessionDto
     public int TotalInputTokens { get; set; }
     public int TotalOutputTokens { get; set; }
     public int LastKnownContextTokens { get; set; }
+    public long LastActivityTime { get; set; }
     public List<string> RecentActivatedSkills { get; set; } = [];
     public List<string> RecentActivatedTools { get; set; } = [];
     public List<string> RecentActivatedMcpCapabilities { get; set; } = [];

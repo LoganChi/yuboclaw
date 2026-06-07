@@ -5,6 +5,7 @@ public sealed class Session
     private int _totalInputTokens;
     private int _totalOutputTokens;
     private int _lastKnownContextTokens;
+    private long _lastActivityTime = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     private readonly List<ChatTurn> _history;
     private readonly List<string> _recentActivatedSkills;
     private readonly List<string> _recentActivatedTools;
@@ -53,12 +54,17 @@ public sealed class Session
     public int TotalInputTokens => _totalInputTokens;
     public int TotalOutputTokens => _totalOutputTokens;
     public int LastKnownContextTokens => Volatile.Read(ref _lastKnownContextTokens);
+    public DateTimeOffset LastActivityTime
+    {
+        get => DateTimeOffset.FromUnixTimeMilliseconds(Volatile.Read(ref _lastActivityTime));
+        internal set => Volatile.Write(ref _lastActivityTime, value.ToUnixTimeMilliseconds());
+    }
 
     public Session(string channelId, string senderId)
-        : this(Guid.NewGuid().ToString("N"), channelId, senderId, 0, 0, 0, [], [], [], [], "", "", "") { }
+        : this(Guid.NewGuid().ToString("N"), channelId, senderId, 0, 0, 0, 0, [], [], [], [], "", "", "") { }
 
     public static Session WithId(string id, string channelId, string senderId)
-        => new(id, channelId, senderId, 0, 0, 0, [], [], [], [], "", "", "");
+        => new(id, channelId, senderId, 0, 0, 0, 0, [], [], [], [], "", "", "");
 
     internal static Session FromRollout(
         string id,
@@ -71,13 +77,19 @@ public sealed class Session
         List<string>? recentActivatedSkills = null,
         List<string>? recentActivatedTools = null,
         List<string>? recentActivatedMcpCapabilities = null)
-        => new(
+    {
+        var lastActivityTime = history.Count > 0
+            ? history.Last().Timestamp.ToUnixTimeMilliseconds()
+            : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+        return new(
             id,
             channelId,
             senderId,
             totalInputTokens,
             totalOutputTokens,
             lastKnownContextTokens,
+            lastActivityTime,
             history,
             recentActivatedSkills ?? [],
             recentActivatedTools ?? [],
@@ -85,6 +97,7 @@ public sealed class Session
             "",
             "",
             "");
+    }
 
     private Session(
         string id,
@@ -93,6 +106,7 @@ public sealed class Session
         int totalInputTokens,
         int totalOutputTokens,
         int lastKnownContextTokens,
+        long lastActivityTime,
         List<ChatTurn> history,
         List<string> recentActivatedSkills,
         List<string> recentActivatedTools,
@@ -107,6 +121,7 @@ public sealed class Session
         _totalInputTokens = totalInputTokens;
         _totalOutputTokens = totalOutputTokens;
         _lastKnownContextTokens = lastKnownContextTokens;
+        _lastActivityTime = lastActivityTime;
         _history = history;
         _recentActivatedSkills = recentActivatedSkills;
         _recentActivatedTools = recentActivatedTools;
@@ -124,7 +139,11 @@ public sealed class Session
 
     public void AddHistory(ChatTurn turn)
     {
-        lock (_historyLock) { _history.Add(turn); }
+        lock (_historyLock)
+        {
+            _history.Add(turn);
+            Volatile.Write(ref _lastActivityTime, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        }
     }
 
     public void TrimHistory(int maxTurns)
@@ -219,6 +238,7 @@ public sealed class Session
                 TotalInputTokens = _totalInputTokens,
                 TotalOutputTokens = _totalOutputTokens,
                 LastKnownContextTokens = _lastKnownContextTokens,
+                LastActivityTime = Volatile.Read(ref _lastActivityTime),
                 RecentActivatedSkills = _recentActivatedSkills.ToList(),
                 RecentActivatedTools = _recentActivatedTools.ToList(),
                 RecentActivatedMcpCapabilities = _recentActivatedMcpCapabilities.ToList(),
@@ -243,6 +263,7 @@ public sealed class Session
             dto.TotalInputTokens,
             dto.TotalOutputTokens,
             dto.LastKnownContextTokens,
+            dto.LastActivityTime,
             history,
             dto.RecentActivatedSkills ?? [],
             dto.RecentActivatedTools ?? [],

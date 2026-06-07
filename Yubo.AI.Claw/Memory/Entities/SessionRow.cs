@@ -11,6 +11,7 @@ public class SessionRow
     public int TotalInputTokens { get; set; }
     public int TotalOutputTokens { get; set; }
     public int LastKnownContextTokens { get; set; }
+    public long LastActivityTime { get; set; }
     public string HistoryJson { get; set; } = "[]";
     public long CreatedAt { get; set; }
     public long UpdatedAt { get; set; }
