@@ -7,6 +7,7 @@ using Yubo.AI.Claw;
 using Yubo.AI.Claw.Web;
 using Yubo.AI.Claw.Web.Endpoints;
 using Yubo.AI.Claw.Web.Hooks;
+using Yubo.AI.Claw.Web.Scheduling;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -66,6 +67,21 @@ var rolloutStore = new RolloutStore(dbFactory);
     {
         await db.Database.ExecuteSqlRawAsync(
             "ALTER TABLE Sessions ADD COLUMN SessionPromptNote TEXT NOT NULL DEFAULT ''",
+            CancellationToken.None);
+    }
+    catch
+    {
+        // column already exists
+    }
+
+    try
+    {
+        await db.Database.ExecuteSqlRawAsync(
+            "ALTER TABLE Sessions ADD COLUMN LastActivityTime INTEGER NOT NULL DEFAULT 0",
+            CancellationToken.None);
+        // 回填：用 UpdatedAt 作为旧会话的最后活动时间
+        await db.Database.ExecuteSqlRawAsync(
+            "UPDATE Sessions SET LastActivityTime = UpdatedAt WHERE LastActivityTime = 0",
             CancellationToken.None);
     }
     catch
@@ -264,6 +280,29 @@ if (schedulingEnabled)
 
     app.Lifetime.ApplicationStopping.Register(() => schedulerService.Dispose());
 }
+
+// 睡眠整理
+var organizerEnabled = !bool.TryParse(config["SleepOrganizer:Enabled"], out var orgE) || orgE;
+if (organizerEnabled)
+{
+    var organizerConfig = new SleepOrganizerConfig
+    {
+        IdleThresholdMinutes = int.TryParse(config["SleepOrganizer:IdleThresholdMinutes"], out var itm) ? itm : 30,
+        PollIntervalSeconds = int.TryParse(config["SleepOrganizer:PollIntervalSeconds"], out var oPis) ? oPis : 120,
+        MaxConcurrentOrganizing = int.TryParse(config["SleepOrganizer:MaxConcurrentOrganizing"], out var mco) ? mco : 2,
+        MaxSessionsPerRun = int.TryParse(config["SleepOrganizer:MaxSessionsPerRun"], out var mspr) ? mspr : 10,
+        MinSessionTurns = int.TryParse(config["SleepOrganizer:MinSessionTurns"], out var mst) ? mst : 6,
+    };
+
+    var organizerService = new SleepOrganizerService(
+        sessionManager, memoryStore, chatClient, rolloutStore, organizerConfig);
+
+    builder.Services.AddSingleton<SleepOrganizerService>(_ => organizerService);
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<SleepOrganizerService>());
+
+    app.Lifetime.ApplicationStopping.Register(() => organizerService.Dispose());
+}
+
 Func<CancellationToken, ValueTask> reloadPromptAssets = async ct =>
 {
     skills = SkillLoader.LoadFromDirectory(skillsDir);
