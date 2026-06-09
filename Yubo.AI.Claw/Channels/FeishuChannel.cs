@@ -121,8 +121,37 @@ public sealed class FeishuChannel : IDisposable
             return;
 
         var token = await GetTenantTokenAsync(ct);
-
         var url = $"{_config.BaseUrl}/open-apis/im/v1/messages?receive_id_type=chat_id";
+
+        // 检测文本是否包含 Markdown 链接 [text](url)
+        // 如果包含，使用 post 富文本消息类型以支持可点击链接
+        if (ContainsMarkdownLink(text))
+        {
+            var postContent = BuildPostContent(text);
+            var body = $"{{\"receive_id\":\"{EscapeJson(chatId)}\",\"msg_type\":\"post\",\"content\":\"{EscapeJson(postContent)}\"}}";
+
+            using var request = new HttpRequestMessage(HttpMethod.Post, url);
+            request.Headers.Add("Authorization", $"Bearer {token}");
+            request.Content = new StringContent(body, Encoding.UTF8, "application/json");
+
+            using var response = await _http.SendAsync(request, ct);
+            var responseBody = await response.Content.ReadAsStringAsync(ct);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                Console.WriteLine($"[FeishuChannel] Send post failed (HTTP {(int)response.StatusCode}): {Truncate(responseBody, 300)}");
+                // 降级为纯文本发送
+                await SendTextAsync(chatId, text, token, url, ct);
+            }
+        }
+        else
+        {
+            await SendTextAsync(chatId, text, token, url, ct);
+        }
+    }
+
+    private async ValueTask SendTextAsync(string chatId, string text, string token, string url, CancellationToken ct)
+    {
         var content = $"{{\"text\":\"{EscapeJson(text)}\"}}";
         var body = $"{{\"receive_id\":\"{EscapeJson(chatId)}\",\"msg_type\":\"text\",\"content\":\"{EscapeJson(content)}\"}}";
 
@@ -134,7 +163,95 @@ public sealed class FeishuChannel : IDisposable
         var responseBody = await response.Content.ReadAsStringAsync(ct);
 
         if (!response.IsSuccessStatusCode)
-            Console.WriteLine($"[FeishuChannel] Send failed (HTTP {(int)response.StatusCode}): {Truncate(responseBody, 300)}");
+            Console.WriteLine($"[FeishuChannel] Send text failed (HTTP {(int)response.StatusCode}): {Truncate(responseBody, 300)}");
+    }
+
+    /// <summary>检测文本是否包含 Markdown 链接格式 [text](url)</summary>
+    private static bool ContainsMarkdownLink(string text)
+        => text.Contains("](") && text.Contains("https://");
+
+    /// <summary>
+    /// 将包含 Markdown 链接的文本转换为飞书 post 富文本格式。
+    /// 飞书 post 消息结构：content = { "zh_cn": { "title": "", "content": [[{tag, text, href}]] } }
+    /// </summary>
+    private static string BuildPostContent(string text)
+    {
+        var lines = text.Split('\n');
+        var contentArray = new StringBuilder();
+        contentArray.Append("[");
+
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (i > 0) contentArray.Append(",");
+            var line = lines[i];
+            contentArray.Append("[");
+            contentArray.Append(ConvertLineToPostElements(line));
+            contentArray.Append("]");
+        }
+
+        contentArray.Append("]");
+
+        return $"{{\"zh_cn\":{{\"title\":\"\",\"content\":{contentArray.ToString()}}}}}";
+    }
+
+    /// <summary>将一行文本中的 Markdown 链接转换为飞书 post 元素数组</summary>
+    private static string ConvertLineToPostElements(string line)
+    {
+        var elements = new StringBuilder();
+        var first = true;
+        var remaining = line.AsSpan();
+
+        while (remaining.Length > 0)
+        {
+            // 查找 [text](url) 模式
+            var bracketIdx = remaining.IndexOf('[');
+            if (bracketIdx < 0)
+            {
+                // 没有更多链接，输出剩余纯文本
+                if (!first) elements.Append(",");
+                elements.Append($"{{\"tag\":\"text\",\"text\":\"{EscapeJson(remaining.ToString())}\"}}");
+                break;
+            }
+
+            // 输出链接前的纯文本
+            if (bracketIdx > 0)
+            {
+                if (!first) elements.Append(",");
+                elements.Append($"{{\"tag\":\"text\",\"text\":\"{EscapeJson(remaining[..bracketIdx].ToString())}\"}}");
+                first = false;
+            }
+
+            // 查找 ]( 的位置
+            var closeBracket = remaining[bracketIdx..].IndexOf(']');
+            if (closeBracket < 0 || bracketIdx + closeBracket + 1 >= remaining.Length || remaining[bracketIdx + closeBracket + 1] != '(')
+            {
+                // 不是有效的链接格式，当作纯文本
+                if (!first) elements.Append(",");
+                elements.Append($"{{\"tag\":\"text\",\"text\":\"{EscapeJson(remaining[bracketIdx..].ToString())}\"}}");
+                break;
+            }
+
+            // 提取链接文字和 URL
+            var linkText = remaining[(bracketIdx + 1)..(bracketIdx + closeBracket)].ToString();
+            var urlStart = bracketIdx + closeBracket + 2;
+            var closeParen = remaining[urlStart..].IndexOf(')');
+            if (closeParen < 0)
+            {
+                if (!first) elements.Append(",");
+                elements.Append($"{{\"tag\":\"text\",\"text\":\"{EscapeJson(remaining[bracketIdx..].ToString())}\"}}");
+                break;
+            }
+
+            var linkUrl = remaining[urlStart..(urlStart + closeParen)].ToString();
+
+            if (!first) elements.Append(",");
+            elements.Append($"{{\"tag\":\"a\",\"text\":\"{EscapeJson(linkText)}\",\"href\":\"{EscapeJson(linkUrl)}\"}}");
+            first = false;
+
+            remaining = remaining[(urlStart + closeParen + 1)..];
+        }
+
+        return elements.ToString();
     }
 
     // ── Token 管理 ────────────────────────────────────────
