@@ -15,8 +15,8 @@ public sealed class ShellTool : ITool, IToolActionDescriptorProvider
 
     public string Name => "shell";
     public string Description => OperatingSystem.IsWindows()
-        ? "Execute a PowerShell command on Windows. IMPORTANT: Use PowerShell syntax only — $env:VAR for env vars, Select-String instead of grep, Get-Command instead of which. Do NOT use Unix commands (grep, tail, which, ls, 2>/dev/null, &&, ||). Chain commands with semicolons."
-        : "Execute a shell command on the local machine (bash/sh).";
+        ? "Execute a PowerShell command on Windows. IMPORTANT: Use PowerShell syntax only — $env:VAR for env vars, Select-String instead of grep, Get-Command instead of which. Do NOT use Unix commands (grep, tail, which, ls, 2>/dev/null, &&, ||). Chain commands with semicolons. Do NOT use this tool for image generation — use the image_gen tool instead."
+        : "Execute a shell command on the local machine (bash/sh). Do NOT use this tool for image generation — use the image_gen tool instead.";
     public string ParameterSchema =>
         """{"type":"object","properties":{"command":{"type":"string","description":"The shell command to execute"},"timeout_seconds":{"type":"integer","description":"Timeout in seconds (default 30)"}},"required":["command"]}""";
 

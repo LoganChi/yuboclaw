@@ -64,9 +64,9 @@ public sealed class FeishuCliTool : ITool
         {
             "search_docs" => await RunCliAsync(BuildSearchDocsArgs(root), ct),
             "read_doc" => await RunCliAsync(BuildReadDocArgs(root), ct),
-            "create_doc" => await RunWithStdinAsync(BuildCreateDocBaseArgs(root), root.GetString("content"), ct),
-            "update_doc" => await RunWithStdinAsync(BuildUpdateDocBaseArgs(root), root.GetString("content"), ct),
-            "create_markdown" => await RunWithStdinAsync(BuildCreateMarkdownBaseArgs(root), root.GetString("content"), ct),
+            "create_doc" => await RunWithStdinRetryAsync(BuildCreateDocBaseArgs(root), WrapContentWithTitle(root.GetString("content"), root), ct),
+            "update_doc" => await RunWithStdinRetryAsync(BuildUpdateDocBaseArgs(root), root.GetString("content"), ct),
+            "create_markdown" => await RunWithStdinRetryAsync(BuildCreateMarkdownBaseArgs(root), root.GetString("content"), ct),
             "insert_media" => await RunInsertMediaAsync(root, ct),
             "read_sheet" => await RunCliAsync(BuildReadSheetArgs(root), ct),
             "search_wiki" => await RunCliAsync(BuildSearchWikiArgs(root), ct),
@@ -92,25 +92,36 @@ public sealed class FeishuCliTool : ITool
         return $"docs +fetch --doc {EscapeArg(docId)} --as user --format {format}";
     }
 
-    /// <summary>create_doc 的基础参数（不含 content，content 通过临时文件传递）</summary>
+    /// <summary>create_doc 的基础参数（v2 API：标题嵌入 content，用 --doc-format markdown）</summary>
     private static string BuildCreateDocBaseArgs(JsonElement root)
     {
         var title = root.GetString("title") ?? "Untitled";
         var folderToken = root.GetString("folder_token");
 
         var sb = new StringBuilder();
-        sb.Append($"docs +create --title \"{EscapeArg(title)}\"");
+        sb.Append($"docs +create --doc-format markdown --as user");
         if (!string.IsNullOrEmpty(folderToken))
-            sb.Append($" --folder-token {EscapeArg(folderToken)}");
-        sb.Append(" --as user");
+            sb.Append($" --parent-token {EscapeArg(folderToken)}");
+
+        // v2 API 不再支持 --title，标题通过 <title> 标签嵌入 content
+        // 这里返回 base args，标题在 RunWithStdinRetryAsync 中拼入 content
         return sb.ToString();
+    }
+
+    /// <summary>将标题包装为 v2 格式的 content（在 markdown 前加 title 标签）</summary>
+    private static string? WrapContentWithTitle(string? content, JsonElement root)
+    {
+        var title = root.GetString("title") ?? "Untitled";
+        // v2 API: 标题放在 <title> 标签里，紧接 markdown 正文
+        var titleBlock = $"<title>{title}</title>\n\n";
+        return string.IsNullOrEmpty(content) ? titleBlock.TrimEnd() : titleBlock + content;
     }
 
     /// <summary>update_doc 的基础参数</summary>
     private static string BuildUpdateDocBaseArgs(JsonElement root)
     {
         var docId = root.GetString("document_id") ?? "";
-        return $"docs +update --doc {EscapeArg(docId)} --as user";
+        return $"docs +update --doc {EscapeArg(docId)} --doc-format markdown --as user";
     }
 
     /// <summary>create_markdown 的基础参数</summary>
@@ -125,7 +136,7 @@ public sealed class FeishuCliTool : ITool
         var sb = new StringBuilder();
         sb.Append($"markdown +create --name \"{EscapeArg(fileName)}\"");
         if (!string.IsNullOrEmpty(folderToken))
-            sb.Append($" --folder-token {EscapeArg(folderToken)}");
+            sb.Append($" --parent-token {EscapeArg(folderToken)}");
         sb.Append($" --as user --format {format}");
         return sb.ToString();
     }
@@ -350,6 +361,29 @@ public sealed class FeishuCliTool : ITool
     }
 
     /// <summary>
+    /// 带重试的 stdin 写入。lark-cli 进程可能在接收大量内容时提前退出（管道断裂），
+    /// 重试可以解决偶发性的进程崩溃问题。
+    /// </summary>
+    private static async Task<string> RunWithStdinRetryAsync(string baseArgs, string? content, CancellationToken ct)
+    {
+        for (var attempt = 1; attempt <= MaxRetries; attempt++)
+        {
+            try
+            {
+                return await RunWithStdinAsync(baseArgs, content, ct);
+            }
+            catch (IOException ex) when (attempt < MaxRetries && !ct.IsCancellationRequested)
+            {
+                Console.WriteLine($"[FeishuCliTool] stdin pipe broken (attempt {attempt}/{MaxRetries}): {ex.Message}");
+                await Task.Delay(1000 * attempt, ct);
+            }
+        }
+
+        // 最后一次不再捕获，让外层处理
+        return await RunWithStdinAsync(baseArgs, content, ct);
+    }
+
+    /// <summary>
     /// 通过 stdin 将内容传递给 CLI（使用 - 参数）。
     /// 用于 create_doc / update_doc / create_markdown 等需要传递大段内容的操作。
     /// </summary>
@@ -358,10 +392,8 @@ public sealed class FeishuCliTool : ITool
         if (string.IsNullOrWhiteSpace(content))
             return await RunCliAsync(baseArgs, ct);
 
-        // 根据命令类型选择正确的参数名：docs 用 --markdown，markdown 用 --content
-        var contentFlag = baseArgs.Contains("docs +create") || baseArgs.Contains("docs +update")
-            ? "--markdown -"
-            : "--content -";
+        // v2 API: docs 用 --content -（stdin），markdown 用 --content -
+        var contentFlag = "--content -";
 
         var fullArgs = $"{CliArgsPrefix} {baseArgs} {contentFlag}";
 

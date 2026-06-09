@@ -39,6 +39,7 @@ public sealed class ImageGenTool : IToolWithContext, IDisposable
     public ToolExposure Exposure => ToolExposure.OnDemand;
     public string Description =>
         "Generate an image from a text prompt using SenseNova U1. " +
+        "This is the ONLY way to generate images. Do NOT use shell/curl/python to call image APIs directly. " +
         "Supports readable text rendering when prompt explicitly specifies text content, font style, and visual enhancement. " +
         "Use negative_prompt to exclude unwanted elements. " +
         "Each generation is tracked as a task.";
