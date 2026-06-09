@@ -227,6 +227,46 @@ var runtimeFactory = new TurnContextRuntimeFactory(
 var sessionManager = new SessionManager(memoryStore, rolloutStore);
 var chatLocks = new ConcurrentDictionary<string, SemaphoreSlim>();
 
+// 定时任务调度 — DI 注册（必须在 Build 之前）
+FeishuCliTool? feishuCliTool = tools.OfType<FeishuCliTool>().FirstOrDefault();
+var schedulingEnabled = !bool.TryParse(config["Scheduling:Enabled"], out var se) || se;
+var maxConcurrentTasks = int.TryParse(config["Scheduling:MaxConcurrentTasks"], out var mct) ? mct : 3;
+var pollIntervalSeconds = int.TryParse(config["Scheduling:PollIntervalSeconds"], out var pis) ? pis : 10;
+
+// 替换 ScheduleTaskTool 为带 FeishuCliTool 的版本（在 tools 列表构建之后）
+var idx = tools.FindIndex(t => t.Name == "manage_scheduled_task");
+if (idx >= 0)
+    tools[idx] = new ScheduleTaskTool(scheduledTaskStore, taskRegistry, feishuCliTool);
+
+SchedulerService? schedulerService = null;
+if (schedulingEnabled)
+{
+    schedulerService = new SchedulerService(
+        scheduledTaskStore, sessionManager, runtimeFactory,
+        feishuCliTool, taskRegistry, maxConcurrentTasks, pollIntervalSeconds);
+    builder.Services.AddSingleton<SchedulerService>(_ => schedulerService);
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<SchedulerService>());
+}
+
+// 睡眠整理 — DI 注册（必须在 Build 之前）
+var organizerEnabled = !bool.TryParse(config["SleepOrganizer:Enabled"], out var orgE) || orgE;
+SleepOrganizerService? organizerService = null;
+if (organizerEnabled)
+{
+    var organizerConfig = new SleepOrganizerConfig
+    {
+        IdleThresholdMinutes = int.TryParse(config["SleepOrganizer:IdleThresholdMinutes"], out var itm) ? itm : 30,
+        PollIntervalSeconds = int.TryParse(config["SleepOrganizer:PollIntervalSeconds"], out var oPis) ? oPis : 120,
+        MaxConcurrentOrganizing = int.TryParse(config["SleepOrganizer:MaxConcurrentOrganizing"], out var mco) ? mco : 2,
+        MaxSessionsPerRun = int.TryParse(config["SleepOrganizer:MaxSessionsPerRun"], out var mspr) ? mspr : 10,
+        MinSessionTurns = int.TryParse(config["SleepOrganizer:MinSessionTurns"], out var mst) ? mst : 6,
+    };
+    organizerService = new SleepOrganizerService(
+        sessionManager, memoryStore, chatClient, rolloutStore, organizerConfig);
+    builder.Services.AddSingleton<SleepOrganizerService>(_ => organizerService);
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<SleepOrganizerService>());
+}
+
 var app = builder.Build();
 app.UseCors();
 app.UseStaticFiles();
@@ -257,49 +297,16 @@ app.MapChatStream(runtimeFactory, goalStore, sessionManager, rolloutStore);
 app.MapSessionApi(sessionManager, tools, goalStore);
 app.MapGoalApi(goalStore);
 
-// 定时任务调度
-FeishuCliTool? feishuCliTool = tools.OfType<FeishuCliTool>().FirstOrDefault();
-var schedulingEnabled = !bool.TryParse(config["Scheduling:Enabled"], out var se) || se;
-var maxConcurrentTasks = int.TryParse(config["Scheduling:MaxConcurrentTasks"], out var mct) ? mct : 3;
-var pollIntervalSeconds = int.TryParse(config["Scheduling:PollIntervalSeconds"], out var pis) ? pis : 10;
-
-// 替换 ScheduleTaskTool 为带 FeishuCliTool 的版本（在 tools 列表构建之后）
-var idx = tools.FindIndex(t => t.Name == "manage_scheduled_task");
-if (idx >= 0)
-    tools[idx] = new ScheduleTaskTool(scheduledTaskStore, taskRegistry, feishuCliTool);
-
-if (schedulingEnabled)
+// 定时任务调度 — Build 后绑定（DI 注册已移至 Build 前）
+if (schedulingEnabled && schedulerService is not null)
 {
-    var schedulerService = new SchedulerService(
-        scheduledTaskStore, sessionManager, runtimeFactory,
-        feishuCliTool, taskRegistry, maxConcurrentTasks, pollIntervalSeconds);
-
-    builder.Services.AddSingleton<SchedulerService>(_ => schedulerService);
-    builder.Services.AddHostedService(sp => sp.GetRequiredService<SchedulerService>());
     app.MapScheduledTaskApi(scheduledTaskStore, schedulerService);
-
     app.Lifetime.ApplicationStopping.Register(() => schedulerService.Dispose());
 }
 
-// 睡眠整理
-var organizerEnabled = !bool.TryParse(config["SleepOrganizer:Enabled"], out var orgE) || orgE;
-if (organizerEnabled)
+// 睡眠整理 — Build 后绑定（DI 注册已移至 Build 前）
+if (organizerEnabled && organizerService is not null)
 {
-    var organizerConfig = new SleepOrganizerConfig
-    {
-        IdleThresholdMinutes = int.TryParse(config["SleepOrganizer:IdleThresholdMinutes"], out var itm) ? itm : 30,
-        PollIntervalSeconds = int.TryParse(config["SleepOrganizer:PollIntervalSeconds"], out var oPis) ? oPis : 120,
-        MaxConcurrentOrganizing = int.TryParse(config["SleepOrganizer:MaxConcurrentOrganizing"], out var mco) ? mco : 2,
-        MaxSessionsPerRun = int.TryParse(config["SleepOrganizer:MaxSessionsPerRun"], out var mspr) ? mspr : 10,
-        MinSessionTurns = int.TryParse(config["SleepOrganizer:MinSessionTurns"], out var mst) ? mst : 6,
-    };
-
-    var organizerService = new SleepOrganizerService(
-        sessionManager, memoryStore, chatClient, rolloutStore, organizerConfig);
-
-    builder.Services.AddSingleton<SleepOrganizerService>(_ => organizerService);
-    builder.Services.AddHostedService(sp => sp.GetRequiredService<SleepOrganizerService>());
-
     app.Lifetime.ApplicationStopping.Register(() => organizerService.Dispose());
 }
 
