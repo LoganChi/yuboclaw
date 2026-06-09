@@ -2,7 +2,7 @@
   "total": 44,
   "passed": 43,
   "failed": 1,
-  "elapsed_seconds": 23.6,
+  "elapsed_seconds": 18.5,
   "results": [
     {
       "module": "config",
@@ -49,14 +49,14 @@
     {
       "module": "data_fetcher",
       "test": "daily_basic",
-      "passed": true,
-      "detail": "获取每日指标 19 条"
+      "passed": false,
+      "detail": "返回空数据"
     },
     {
       "module": "data_fetcher",
       "test": "stock_basic",
       "passed": true,
-      "detail": "获取股票列表 5522 只"
+      "detail": "获取股票列表 5524 只"
     },
     {
       "module": "data_fetcher",
@@ -80,13 +80,13 @@
       "module": "data_fetcher",
       "test": "get_market_data",
       "passed": true,
-      "detail": "获取上证指数 153 条数据"
+      "detail": "获取上证指数 157 条数据"
     },
     {
       "module": "data_fetcher",
       "test": "get_stock_data",
       "passed": true,
-      "detail": "获取贵州茅台 153 条数据"
+      "detail": "获取贵州茅台 157 条数据"
     },
     {
       "module": "indicators",
@@ -98,19 +98,19 @@
       "module": "indicators",
       "test": "data_prep",
       "passed": true,
-      "detail": "获取 395 条测试数据"
+      "detail": "获取 398 条测试数据"
     },
     {
       "module": "indicators",
       "test": "compute_all",
       "passed": true,
-      "detail": "所有指标计算成功, 共 41 列, MA5=1305.28, MACD_DIF=-33.312, RSI6=6.3"
+      "detail": "所有指标计算成功, 共 41 列, MA5=1304.36, MACD_DIF=-27.085, RSI6=48.5"
     },
     {
       "module": "indicators",
       "test": "cross_signals",
       "passed": true,
-      "detail": "金叉信号数: 14, 死叉信号数: 14"
+      "detail": "金叉信号数: 13, 死叉信号数: 14"
     },
     {
       "module": "market_analyzer",
@@ -122,19 +122,19 @@
       "module": "market_analyzer",
       "test": "analyze_index",
       "passed": true,
-      "detail": "上证指数分析: close=4152.5686, trend={'trend': '强势牛市', 'trend_enum': <MarketTrend.STRONG_BULL: '强势牛市'>, 'phase': '上升期', 'phase_enum': <MarketPhase.TRENDING_UP: '上升期'>, 'bull_score': 86, 'ret_20d': np.float64(1.45), 'ret_60d': np.float64(0.13), 'above_ma20': np.True_, 'above_ma60': np.True_, 'above_ma120': np.True_}"
+      "detail": "上证指数分析: close=4075.1016, trend={'trend': '横盘震荡', 'trend_enum': <MarketTrend.SIDEWAYS: '横盘震荡'>, 'phase': '蓄势期', 'phase_enum': <MarketPhase.ACCUMULATION: '蓄势期'>, 'bull_score': 45, 'ret_20d': np.float64(-2.04), 'ret_60d': np.float64(-0.81), 'above_ma20': np.False_, 'above_ma60': np.True_, 'above_ma120': np.True_}"
     },
     {
       "module": "market_analyzer",
       "test": "market_overview",
       "passed": true,
-      "detail": "综合评分: 72.7, 趋势: 强势牛市"
+      "detail": "综合评分: 63.9, 趋势: 横盘震荡"
     },
     {
       "module": "market_analyzer",
       "test": "should_trade",
       "passed": true,
-      "detail": "score=72.7, action=N/A"
+      "detail": "score=63.9, action=N/A"
     },
     {
       "module": "strategies",
@@ -158,13 +158,13 @@
       "module": "strategies",
       "test": "strategy_macd",
       "passed": true,
-      "detail": "MACD策略: signal=卖出, score=25.0, reason=DIF < 0（空头市场）; 绿柱放大"
+      "detail": "MACD策略: signal=持有, score=55.0, reason=DIF < 0（空头市场）; 红柱放大"
     },
     {
       "module": "strategies",
       "test": "strategy_momentum",
       "passed": true,
-      "detail": "动量策略: signal=卖出, score=35.0, reason=20日动量 -8.8%（负动量）"
+      "detail": "动量策略: signal=卖出, score=35.0, reason=20日动量 -5.6%（负动量）"
     },
     {
       "module": "strategies",
@@ -176,13 +176,13 @@
       "module": "strategies",
       "test": "strategy_composite",
       "passed": true,
-      "detail": "组合策略: signal=卖出, score=35.0, reason=[ma_cross]卖出(30); [macd]卖出(25); [momentum]卖出(35); [breakout]"
+      "detail": "组合策略: signal=持有, score=42.5, reason=[ma_cross]卖出(30); [macd]持有(55); [momentum]卖出(35); [breakout]"
     },
     {
       "module": "strategies",
       "test": "strategy_market_linked",
       "passed": true,
-      "detail": "大盘联动策略: signal=持有, score=40.0"
+      "detail": "大盘联动策略: signal=持有, score=45.3"
     },
     {
       "module": "strategies",
@@ -236,7 +236,7 @@
       "module": "quant_engine",
       "test": "analyze_market",
       "passed": true,
-      "detail": "close=4152.5686, trend={'trend': '强势牛市', 'trend_enum': <MarketTrend.STRONG_BULL: '强势牛市'>, 'phase': '上升期', 'phase_enum': <MarketPhase.TRENDING_UP: '上升期'>, 'bull_score': 86, 'ret_20d': np.float64(1.45), 'ret_60d': np.float64(0.13), 'above_ma20': np.True_, 'above_ma60': np.True_, 'above_ma120': np.True_}"
+      "detail": "close=4075.1016, trend={'trend': '横盘震荡', 'trend_enum': <MarketTrend.SIDEWAYS: '横盘震荡'>, 'phase': '蓄势期', 'phase_enum': <MarketPhase.ACCUMULATION: '蓄势期'>, 'bull_score': 45, 'ret_20d': np.float64(-2.04), 'ret_60d': np.float64(-0.81), 'above_ma20': np.False_, 'above_ma60': np.True_, 'above_ma120': np.True_}"
     },
     {
       "module": "quant_engine",
@@ -265,8 +265,8 @@
     {
       "module": "stock_screener",
       "test": "screen_technical",
-      "passed": false,
-      "detail": "StockScreener.screen_by_technical() got an unexpected keyword argument 'top_n'"
+      "passed": true,
+      "detail": "筛选出 5 只股票, 列: ['ts_code', 'close', 'pct_chg', 'tech_score', 'volume']"
     }
   ]
 }

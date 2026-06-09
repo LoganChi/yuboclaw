@@ -587,7 +587,7 @@ def test_10_stock_screener():
     # 测试技术面筛选
     try:
         test_codes = ["600519.SH", "000858.SZ", "601318.SH", "000001.SZ", "600036.SH"]
-        result = screener.screen_by_technical(test_codes, top_n=5)
+        result = screener.screen_by_technical(test_codes)
         if result.empty:
             record("stock_screener", "screen_technical", False, "返回空结果")
         else:
