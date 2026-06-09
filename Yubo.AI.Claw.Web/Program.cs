@@ -188,7 +188,7 @@ Func<IReadOnlyList<IToolHook>> hookFactory = () =>
 
 var compactionPolicy = new CompactionPolicy
 {
-    TriggerTokenThreshold = int.TryParse(config["Compaction:TriggerTokenThreshold"], out var threshold) ? threshold : 160_000,
+    TriggerTokenThreshold = int.TryParse(config["Compaction:TriggerTokenThreshold"], out var threshold) ? threshold : 200_000,
     Enabled = !bool.TryParse(config["Compaction:Enabled"], out var compactionEnabled) || compactionEnabled
 };
 
