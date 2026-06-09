@@ -93,6 +93,12 @@ public sealed class ToolSelector
         "image", "illustration", "poster", "cover", "图片", "图像", "插图", "海报", "封面", "生成图"
     ];
 
+    private static readonly string[] ReportContextKeywords =
+    [
+        "report", "brief", "summary", "日报", "周报", "报告", "摘要", "分析报告",
+        "分析", "研报", "研究", "行业", "市场", "个股", "股票", "行情"
+    ];
+
     private static readonly string[] FeishuKeywords =
     [
         "feishu", "lark", "doc", "wiki", "sheet", "飞书", "文档", "多维表格", "云文档"
@@ -273,10 +279,26 @@ public sealed class ToolSelector
 
             case "image_gen":
                 score += AddKeywordSignals(reasons, context, ImageGenKeywords, "image generation");
+                // 报告/分析上下文：报告流程总是需要配图
+                if (ContainsAny(context.CurrentMessage, ReportContextKeywords)
+                    || context.RecentMessages.Any(m => ContainsAny(m, ReportContextKeywords))
+                    || ContainsAny(context.SessionNote, ReportContextKeywords))
+                {
+                    score += 3;
+                    reasons.Add("report/analysis context implies image generation");
+                }
                 break;
 
             case "feishu_cli":
                 score += AddKeywordSignals(reasons, context, FeishuKeywords, "Feishu CLI");
+                // 报告/分析上下文：报告流程需要创建飞书文档
+                if (ContainsAny(context.CurrentMessage, ReportContextKeywords)
+                    || context.RecentMessages.Any(m => ContainsAny(m, ReportContextKeywords))
+                    || ContainsAny(context.SessionNote, ReportContextKeywords))
+                {
+                    score += 3;
+                    reasons.Add("report/analysis context implies feishu doc creation");
+                }
                 break;
 
             case "mcp":
