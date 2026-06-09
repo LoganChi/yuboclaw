@@ -124,6 +124,10 @@ public static class FeishuWebhookEndpoints
                 configureHooks?.Invoke(execution.Hooks);
                 execution.Runtime.SetRolloutWriter(rolloutWriter);
                 session.SetRecentActivatedSkills(execution.Plan.Skills.Select(skill => skill.Name));
+
+                var isReportFlow = execution.Plan.PromptModules
+                    .Any(m => m.Name.Equals("report-flow", StringComparison.OrdinalIgnoreCase));
+
                 rolloutWriter?.Enqueue(new TurnContextItem
                 {
                     TurnNumber = 0,
@@ -133,15 +137,29 @@ public static class FeishuWebhookEndpoints
                     Plan = TurnContextPlanSnapshot.FromPlan(execution.Plan)
                 });
 
+                string result;
                 try
                 {
-                    return await execution.Runtime.RunAsync(session, msg, CancellationToken.None,
+                    result = await execution.Runtime.RunAsync(session, msg, CancellationToken.None,
                         approvalCallback: (_, _, _) => new ValueTask<bool>(true));
                 }
                 finally
                 {
                     execution.Runtime.SetRolloutWriter(null);
                 }
+
+                // 报告流程完整性守护：如果 report-flow 被激活但结果中没有文档链接，
+                // 说明 AI 中途返回了纯文本而没有创建文档。自动注入继续指令。
+                if (isReportFlow && attempt < maxAttempts
+                    && !result.Contains("feishu.cn/docx/", StringComparison.OrdinalIgnoreCase)
+                    && !result.Contains("feishu.cn/doc/", StringComparison.OrdinalIgnoreCase))
+                {
+                    Console.WriteLine("[FeishuWebhook] 报告流程未产出文档链接，自动注入继续指令");
+                    msg = "你还没有创建飞书文档。按照报告流程，你必须立即调用 feishu_cli create_doc 创建文档，然后调用 image_gen 生成配图，最后用 insert_media 插入。不要返回纯文本摘要。";
+                    continue;
+                }
+
+                return result;
             }
             catch (Exception ex) when (attempt < maxAttempts)
             {
