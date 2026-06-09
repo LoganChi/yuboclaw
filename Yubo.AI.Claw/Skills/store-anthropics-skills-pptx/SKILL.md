@@ -46,47 +46,6 @@ python scripts/office/unpack.py presentation.pptx unpacked/
 
 Use when no template or reference presentation is available.
 
-### IMPORTANT: File Writing Paths
-
-When writing script files (`.js`, `.py`) or output files (`.pptx`), you MUST use the system temp directory. On Windows this is typically `C:\Users\<user>\AppData\Local\Temp`.
-
-**Rules:**
-1. Use `write_file` tool to write scripts — always write to `C:\Users\<user>\AppData\Local\Temp\` (e.g. `C:\Users\12914\AppData\Local\Temp\gen_pptx.js`)
-2. Use `shell` tool to run the script: `node C:\Users\12914\AppData\Local\Temp\gen_pptx.js`
-3. Output `.pptx` files should also be saved under the temp directory
-4. NEVER write files to the user home directory (`C:\Users\<user>\`) or other arbitrary paths — they will be rejected by the write_file permission policy
-5. If unsure about the temp path, run `echo $env:TEMP` (PowerShell) to get it
-
-### Generating Images for Slides
-
-**Every presentation looks better with images.** Use the `image_gen` tool to generate custom illustrations before writing the pptxgenjs script.
-
-**Workflow:**
-1. Plan your slides first — decide which slides need hero images, backgrounds, or illustrations
-2. Use `image_gen` tool to generate 1-3 images for key slides (title, section headers, key data slides)
-3. Images are saved to the temp directory automatically
-4. In your pptxgenjs code, reference the generated image paths:
-
-```javascript
-// Full-bleed background image
-slide.addImage({ path: "C:/Users/12914/AppData/Local/Temp/yubo-claw-images/img-hero.png", x: 0, y: 0, w: 10, h: 5.625 });
-
-// Image in right column (two-column layout)
-slide.addImage({ path: "C:/Users/12914/AppData/Local/Temp/yubo-claw-images/img-section.png", x: 5.5, y: 1, w: 4, h: 3.5 });
-```
-
-**Image prompt tips:**
-- Be specific: "a futuristic city skyline at sunset with holographic data overlays, digital art style, dark blue and teal color scheme"
-- Include color constraints matching your slide palette
-- Use negative_prompt: "blurry, low quality, text, watermark, distorted"
-- Use size "1920x1080" for slide backgrounds
-
-### Delivering the PPTX
-
-After generating the PPTX file, deliver it to the user:
-- Use `feishu_cli` with action `upload_file` to upload the .pptx to Feishu Drive — this returns a shareable URL
-- Then send the URL to the user as a text message (the bot will deliver it automatically)
-
 ---
 
 ## Design Ideas
@@ -196,10 +155,10 @@ Check for missing content, typos, wrong order.
 **When using templates, check for leftover placeholder text:**
 
 ```bash
-python -c "import subprocess; r=subprocess.run(['python','-m','markitdown','output.pptx'],capture_output=True,text=True); [print(l) for l in r.stdout.splitlines() if any(k in l.lower() for k in ['xxxx','lorem','ipsum','this page','this slide','layout'])]"
+python -m markitdown output.pptx | grep -iE "xxxx|lorem|ipsum|this.*(page|slide).*layout"
 ```
 
-If any results are found, fix them before declaring success.
+If grep returns results, fix them before declaring success.
 
 ### Visual QA
 
@@ -249,32 +208,18 @@ Report ALL issues found, including minor ones.
 
 Convert presentations to individual slide images for visual inspection:
 
-**On Linux/macOS:**
 ```bash
 python scripts/office/soffice.py --headless --convert-to pdf output.pptx
 pdftoppm -jpeg -r 150 output.pdf slide
-```
-
-**On Windows (if pdftoppm/LibreOffice are not available):**
-```bash
-python -c "from pdf2image import convert_from_path; imgs=convert_from_path('output.pdf',dpi=150); [img.save(f'slide-{i+1:02d}.jpg','JPEG') for i,img in enumerate(imgs)]"
 ```
 
 This creates `slide-01.jpg`, `slide-02.jpg`, etc.
 
 To re-render specific slides after fixes:
 
-**On Linux/macOS:**
 ```bash
 pdftoppm -jpeg -r 150 -f N -l N output.pdf slide-fixed
 ```
-
-**On Windows:**
-```bash
-python -c "from pdf2image import convert_from_path; imgs=convert_from_path('output.pdf',first_page=N,last_page=N,dpi=150); [img.save(f'slide-fixed-{i+1:02d}.jpg','JPEG') for i,img in enumerate(imgs)]"
-```
-
-**Note:** If image conversion tools are unavailable, you can skip visual QA and rely on content QA only.
 
 ---
 

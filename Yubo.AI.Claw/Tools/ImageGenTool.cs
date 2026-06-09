@@ -11,8 +11,11 @@ namespace Yubo.AI.Claw;
 /// </summary>
 public sealed class ImageGenTool : IToolWithContext, IDisposable
 {
-    /// <summary>并发限制：最多同时 2 个请求发给 SenseNova API。</summary>
-    private static readonly SemaphoreSlim ConcurrencyLimiter = new(2, 2);
+    /// <summary>并发限制：串行请求，避免 SenseNova API 过载和排队超时。</summary>
+    private static readonly SemaphoreSlim ConcurrencyLimiter = new(1, 1);
+
+    /// <summary>两次请求之间的冷却时间。SenseNova API 对同一 Key 有速率限制，连续调用会被 hang。</summary>
+    private static readonly TimeSpan CooldownBetweenRequests = TimeSpan.FromSeconds(15);
 
     private readonly ImageGenConfig _config;
     private readonly HttpClient _http;
@@ -24,8 +27,10 @@ public sealed class ImageGenTool : IToolWithContext, IDisposable
         _taskRegistry = taskRegistry;
         _http = httpClient ?? new HttpClient(new HttpClientHandler
         {
-            // SenseCore OSS 触发 SSL renegotiation，走系统代理时握手失败，直连正常
-            UseProxy = false
+            // 本地代理 (Clash/V2Ray on 127.0.0.1:7897) 会导致 SenseNova API 超时，
+            // 必须同时设 UseProxy=false 和 Proxy=null 才能彻底绕过系统代理
+            UseProxy = false,
+            Proxy = null
         })
         { Timeout = TimeSpan.FromSeconds(config.TimeoutSeconds) };
     }
@@ -89,6 +94,8 @@ public sealed class ImageGenTool : IToolWithContext, IDisposable
         await ConcurrencyLimiter.WaitAsync(ct);
         try
         {
+            // SenseNova API 对同一 Key 有速率限制，两次请求之间需要冷却
+            await Task.Delay(CooldownBetweenRequests, ct);
             return await SendImageRequestAsync(endpoint, apiKey, prompt, size, negativePrompt, taskId, taskState, ct);
         }
         finally
