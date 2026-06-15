@@ -1,0 +1,10 @@
+{
+  "Identifier": "macro-sentinel",
+  "Name": "宏观哨兵",
+  "Description": "全网热点聚合、信号提取、行业影响映射、交叉验证评分、方向判断。覆盖申万31个一级行业，通过 NewsNow MCP 聚合 46 个数据源，用 LLM 做信号分类、行业映射、交叉验证和反向信号搜索，输出行业热力图和方向判断报告。",
+  "Category": "analysis",
+  "Version": "1.0.0",
+  "Author": "yubo",
+  "SourceUrl": "",
+  "InstalledAt": 0
+}
