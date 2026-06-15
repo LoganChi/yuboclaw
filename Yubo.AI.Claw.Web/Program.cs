@@ -224,6 +224,24 @@ var runtimeFactory = new TurnContextRuntimeFactory(
     maxHistoryTurns: 30,
     maxIterations: 80);
 
+var reportOrchestrator = new ReportOrchestrator(
+    chatClient,
+    tools,
+    systemPrompt,
+    compactionPolicy,
+    maxHistoryTurns: 30);
+
+var activeTaskTracker = new ActiveTaskTracker();
+builder.Services.AddSingleton<IActiveTaskTracker>(_ => activeTaskTracker);
+
+var pptOrchestrator = new PptOrchestrator(
+    chatClient,
+    tools,
+    systemPrompt,
+    compactionPolicy,
+    maxHistoryTurns: 30,
+    taskTracker: activeTaskTracker);
+
 var sessionManager = new SessionManager(memoryStore, rolloutStore);
 var chatLocks = new ConcurrentDictionary<string, SemaphoreSlim>();
 
@@ -262,7 +280,7 @@ if (organizerEnabled)
         MinSessionTurns = int.TryParse(config["SleepOrganizer:MinSessionTurns"], out var mst) ? mst : 6,
     };
     organizerService = new SleepOrganizerService(
-        sessionManager, memoryStore, chatClient, rolloutStore, organizerConfig);
+        sessionManager, memoryStore, chatClient, rolloutStore, organizerConfig, activeTaskTracker);
     builder.Services.AddSingleton<SleepOrganizerService>(_ => organizerService);
     builder.Services.AddHostedService(sp => sp.GetRequiredService<SleepOrganizerService>());
 }
@@ -291,7 +309,7 @@ if (!string.IsNullOrEmpty(feishuAppId) && !string.IsNullOrEmpty(feishuAppSecret)
 }
 
 if (feishuChannel is not null)
-    app.MapFeishuWebhook(feishuChannel, runtimeFactory, sessionManager, rolloutStore, chatLocks, onDocCreated);
+    app.MapFeishuWebhook(feishuChannel, runtimeFactory, sessionManager, rolloutStore, chatLocks, onDocCreated, reportOrchestrator, pptOrchestrator);
 
 app.MapChatStream(runtimeFactory, goalStore, sessionManager, rolloutStore);
 app.MapSessionApi(sessionManager, tools, goalStore);

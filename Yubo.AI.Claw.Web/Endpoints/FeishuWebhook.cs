@@ -12,7 +12,9 @@ public static class FeishuWebhookEndpoints
         SessionManager sessionManager,
         RolloutStore rolloutStore,
         ConcurrentDictionary<string, SemaphoreSlim> chatLocks,
-        Func<string, string, CancellationToken, ValueTask>? onDocCreated)
+        Func<string, string, CancellationToken, ValueTask>? onDocCreated,
+        ReportOrchestrator reportOrchestrator,
+        PptOrchestrator pptOrchestrator)
     {
         app.MapPost("/api/feishu/webhook", async (HttpContext ctx) =>
         {
@@ -40,6 +42,8 @@ public static class FeishuWebhookEndpoints
                 await sem.WaitAsync();
                 RolloutWriter? rolloutWriter = null;
 
+                var ct = CancellationToken.None;
+
                 try
                 {
                     var sessionId = $"feishu:{chatId}";
@@ -53,20 +57,24 @@ public static class FeishuWebhookEndpoints
                     var earlyNotified = false;
                     var reply = await RunWithAutoContinueAsync(
                         runtimeFactory,
+                        reportOrchestrator,
+                        pptOrchestrator,
                         session,
                         effectiveText,
+                        text, // 原始文本，PPT 流程用来提取文档引用
                         rolloutWriter,
+                        ct,
                         hooks =>
                         {
                             var progressHook = hooks.OfType<ConsoleProgressHook>().FirstOrDefault();
                             if (progressHook is null || onDocCreated is null)
                                 return;
 
-                            progressHook.OnDocCreated = async (docId, docTitle, ct) =>
+                            progressHook.OnDocCreated = async (docId, docTitle, innerCt) =>
                             {
                                 var docUrl = $"https://www.feishu.cn/docx/{docId}";
                                 var notifyMsg = $"文档已创建，正在生成配图...\n[{docTitle}]({docUrl})";
-                                await feishuChannel.SendAsync(chatId, notifyMsg, ct);
+                                await feishuChannel.SendAsync(chatId, notifyMsg, innerCt);
                                 earlyNotified = true;
                             };
                         });
@@ -105,9 +113,13 @@ public static class FeishuWebhookEndpoints
 
     private static async Task<string> RunWithAutoContinueAsync(
         TurnContextRuntimeFactory runtimeFactory,
+        ReportOrchestrator reportOrchestrator,
+        PptOrchestrator pptOrchestrator,
         Session session,
         string userText,
+        string originalText,
         RolloutWriter? rolloutWriter,
+        CancellationToken ct,
         Action<IReadOnlyList<IToolHook>>? configureHooks)
     {
         const int maxAttempts = 3;
@@ -128,6 +140,23 @@ public static class FeishuWebhookEndpoints
                 var isReportFlow = execution.Plan.PromptModules
                     .Any(m => m.Name.Equals("report-flow", StringComparison.OrdinalIgnoreCase));
 
+                var isPptRequest = execution.Plan.Skills
+                    .Any(s => s.Name.Equals("pptx", StringComparison.OrdinalIgnoreCase));
+
+                // 路由意图验证：SkillSelector / PromptModuleSelector 可能因 session 历史污染误判，
+                // 必须用户当前消息实际包含相关关键词才走确定性管线
+                var routingText = (attempt == 0 ? originalText : msg).ToLowerInvariant();
+                if (isPptRequest)
+                {
+                    var pptKeywords = new[] { "ppt", "pptx", "deck", "slides", "presentation", "幻灯片", "演示文稿" };
+                    isPptRequest = pptKeywords.Any(k => routingText.Contains(k));
+                }
+                if (isReportFlow)
+                {
+                    var reportKeywords = new[] { "report", "brief", "summary", "日报", "周报", "报告", "摘要", "分析报告", "写报告", "生成报告" };
+                    isReportFlow = reportKeywords.Any(k => routingText.Contains(k));
+                }
+
                 rolloutWriter?.Enqueue(new TurnContextItem
                 {
                     TurnNumber = 0,
@@ -137,26 +166,42 @@ public static class FeishuWebhookEndpoints
                     Plan = TurnContextPlanSnapshot.FromPlan(execution.Plan)
                 });
 
+                // ── PPT 流程：确定性管线 ────────────────────────
+                if (isPptRequest)
+                {
+                    execution.Runtime.SetRolloutWriter(null);
+                    // 用原始文本（非 effectiveText）提取文档引用
+                    var textForPpt = attempt == 0 ? originalText : msg;
+                    var pptResult = await pptOrchestrator.RunAsync(
+                        session, textForPpt, documentId: null, rolloutWriter, execution.Hooks, ct);
+
+                    return pptResult.Success
+                        ? pptResult.Summary!
+                        : $"PPT 生成失败: {pptResult.ErrorMessage}";
+                }
+
+                // ── 报告流程：确定性管线 ────────────────────────
+                if (isReportFlow)
+                {
+                    execution.Runtime.SetRolloutWriter(null);
+                    var reportResult = await reportOrchestrator.RunAsync(
+                        session, msg, rolloutWriter, execution.Hooks, ct);
+
+                    return reportResult.Success
+                        ? reportResult.Summary
+                        : $"报告生成部分完成: {reportResult.ErrorMessage}";
+                }
+
+                // ── 非报告非 PPT：原有自由 LLM 循环 ──────────────
                 string result;
                 try
                 {
-                    result = await execution.Runtime.RunAsync(session, msg, CancellationToken.None,
+                    result = await execution.Runtime.RunAsync(session, msg, ct,
                         approvalCallback: (_, _, _) => new ValueTask<bool>(true));
                 }
                 finally
                 {
                     execution.Runtime.SetRolloutWriter(null);
-                }
-
-                // 报告流程完整性守护：如果 report-flow 被激活但结果中没有文档链接，
-                // 说明 AI 中途返回了纯文本而没有创建文档。自动注入继续指令。
-                if (isReportFlow && attempt < maxAttempts
-                    && !result.Contains("feishu.cn/docx/", StringComparison.OrdinalIgnoreCase)
-                    && !result.Contains("feishu.cn/doc/", StringComparison.OrdinalIgnoreCase))
-                {
-                    Console.WriteLine("[FeishuWebhook] 报告流程未产出文档链接，自动注入继续指令");
-                    msg = "你还没有创建飞书文档。按照报告流程，你必须立即调用 feishu_cli create_doc 创建文档，然后调用 image_gen 生成配图，最后用 insert_media 插入。不要返回纯文本摘要。";
-                    continue;
                 }
 
                 return result;
@@ -165,7 +210,7 @@ public static class FeishuWebhookEndpoints
             {
                 var delay = TimeSpan.FromSeconds(Math.Pow(2, attempt + 1));
                 Console.WriteLine($"[FeishuWebhook] retry in {(int)delay.TotalSeconds}s: {ex.Message}");
-                await Task.Delay(delay);
+                await Task.Delay(delay, ct);
             }
         }
     }

@@ -132,7 +132,7 @@ public sealed class PromptModuleSelector
             case "report-flow":
                 if (selectedToolNames.Contains("web_search") || selectedToolNames.Contains("web_fetch"))
                     Add(2, "selected tools indicate report research workflow");
-                if (selectedToolNames.Contains("image_gen") || selectedToolNames.Contains("feishu_cli"))
+                if (selectedToolNames.Contains("image_gen"))
                     Add(2, "selected tools indicate report publishing workflow");
                 if (request.GoalState is GoalState.Active && !string.IsNullOrWhiteSpace(goalDescription))
                     Add(1, "active goal can benefit from structured report workflow");
@@ -151,8 +151,6 @@ public sealed class PromptModuleSelector
                 break;
 
             case "insert-media":
-                if (selectedToolNames.Contains("feishu_cli"))
-                    Add(3, "Feishu CLI is selected for media insertion workflow");
                 if (selectedToolNames.Contains("image_gen"))
                     Add(2, "image generation tool is selected for this turn");
                 if (selectedMcpNames.Any(name => name.Contains("feishu", StringComparison.Ordinal)))
