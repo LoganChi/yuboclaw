@@ -1,0 +1,19 @@
+{
+  "id": "quant-analyst",
+  "name": "量化分析师",
+  "description": "量化投研场景：策略生成、回测诊断、因子研究、风险分析、假设管理。启用 quant-analyst 技能，提升 shell/write_file/read_file 为直接可用。",
+  "basePromptOverride": null,
+  "enabledSkills": ["quant-analyst"],
+  "disabledSkills": [],
+  "toolExposureOverrides": {
+    "shell": "direct",
+    "write_file": "direct",
+    "read_file": "direct",
+    "web_fetch": "direct"
+  },
+  "enabledPromptModules": [],
+  "disabledPromptModules": [],
+  "mcpServerOverrides": {},
+  "moduleOrder": [],
+  "notes": "通过 API 写入：POST /api/prompt-profiles，body 为此 JSON。或在前端 Prompt Management 界面手动创建。"
+}

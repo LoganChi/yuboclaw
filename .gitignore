@@ -1,17 +1,107 @@
+# =========================================================
+# .NET
+# =========================================================
 bin/
 obj/
-/packages/
-riderModule.iml
-/_ReSharper.Caches/
-appsettings.json
-appsettings.*.json
-output/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+project.lock.json
+project.fragment.lock.json
+artifacts/bin/
+artifacts/obj/
+*.dll.config
+TestResults/
 
-# IDE
+# =========================================================
+# IDE / Editor
+# =========================================================
+.vs/
 .idea/
 *.DotSettings.user
 .claude/
+*.swp
+*.swo
+*~
+.bak
 
-# Temp
-JobselfYubo.AI.Clawtmp-inspect/
+# =========================================================
+# Node（Web 项目调 lark-cli 不依赖本地 node_modules）
+# =========================================================
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-store/
+
+# =========================================================
+# Python
+# =========================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# =========================================================
+# 运行时输出 / 临时
+# =========================================================
+output/
+tmp/
+artifacts/
+desktop-repair-backup/
+samples/output/
+sessions*.json
+*.log
+*.tmp
+*.bak
+
+# =========================================================
+# 运行时安装/生成目录（不应入库）
+# =========================================================
+Yubo.AI.Claw.Web/memory/
+Yubo.AI.Claw.Web/skills/
+Yubo.AI.Claw.Web/rollout/
+Yubo.AI.Claw.Web/sessions/
+
+# =========================================================
+# 开发草稿（临时脚本/笔记，按需调整）
+# =========================================================
+list_files.py
+quick_test.py
+run_test.bat
+run_test_quant.py
+test_quantitative.py
+notes.md
+task_plan.md
+
+# =========================================================
+# Bug 产物：路径分隔符丢失导致文件名变成拼接路径
+# 一旦出现立即清理，留着会让工具链继续踩坑
+# =========================================================
+D:Jobself*
+
+# =========================================================
+# OS 噪音
+# =========================================================
 nul
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# =========================================================
+# 本地配置 / 密钥（永远不入库）
+# 注意：appsettings.json 与 appsettings.*.json 默认全部 ignore。
+# 已 tracked 的（如 Yubo.AI.Claw.Web/appsettings.json）git 仍会继续跟踪，
+# 不受 ignore 规则影响。需要共享的配置走 appsettings.Production.json 等具名文件。
+# =========================================================
+appsettings.json
+appsettings.*.json
+*.secret.json
+.env
+.env.*
