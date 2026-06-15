@@ -11,8 +11,8 @@ namespace Yubo.AI.Claw;
 /// </summary>
 public sealed class FeishuCliTool : ITool
 {
-    private const string CliCommand = "npx";
-    private const string CliArgsPrefix = "@larksuite/cli";
+    private const string CliCommand = "lark-cli";
+    private const string CliArgsPrefix = "";
 
     public string Name => "feishu_cli";
     public string Description =>
@@ -260,30 +260,19 @@ public sealed class FeishuCliTool : ITool
         if (string.IsNullOrWhiteSpace(args))
             return ToolJson.Error("Failed to build CLI arguments.");
 
-        // Windows 下通过 cmd.exe 执行 npx，确保能找到 PATH 中的 npx
-        var fullArgs = $"{CliArgsPrefix} {args}";
+        // 直接调用 lark-cli 二进制（不再通过 npx，避免网络依赖）
+        var fullArgs = $"{CliArgsPrefix} {args}".TrimStart();
 
-        ProcessStartInfo psi = OperatingSystem.IsWindows()
-            ? new ProcessStartInfo
-            {
-                FileName = "cmd.exe",
-                Arguments = $"/c npx {fullArgs}",
-                WorkingDirectory = workingDirectory,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            }
-            : new ProcessStartInfo
-            {
-                FileName = CliCommand,
-                Arguments = fullArgs,
-                WorkingDirectory = workingDirectory,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
+        var psi = new ProcessStartInfo
+        {
+            FileName = CliCommand,
+            Arguments = fullArgs,
+            WorkingDirectory = workingDirectory,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
 
         psi.Environment["LARK_CLI_NO_PROXY"] = "1";
 
@@ -397,27 +386,16 @@ public sealed class FeishuCliTool : ITool
 
         var fullArgs = $"{CliArgsPrefix} {baseArgs} {contentFlag}";
 
-        ProcessStartInfo psi = OperatingSystem.IsWindows()
-            ? new ProcessStartInfo
-            {
-                FileName = "cmd.exe",
-                Arguments = $"/c npx {fullArgs}",
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                RedirectStandardInput = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            }
-            : new ProcessStartInfo
-            {
-                FileName = CliCommand,
-                Arguments = fullArgs,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                RedirectStandardInput = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
+        var psi = new ProcessStartInfo
+        {
+            FileName = CliCommand,
+            Arguments = fullArgs,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
 
         psi.Environment["LARK_CLI_NO_PROXY"] = "1";
 

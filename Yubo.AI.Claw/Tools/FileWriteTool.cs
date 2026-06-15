@@ -12,9 +12,10 @@ public sealed class FileWriteTool : ITool, IToolActionDescriptorProvider
     public FileWriteTool(ToolingConfig config) => _config = config;
 
     public string Name => "write_file";
-    public string Description => "Write content to a file on the local filesystem.";
+    public string Description =>
+        $"Write content to a file. Only these directories are allowed: {string.Join(", ", _config.AllowedWriteRoots)}. Create subdirectories as needed under these roots.";
     public string ParameterSchema =>
-        """{"type":"object","properties":{"path":{"type":"string","description":"File path to write"},"content":{"type":"string","description":"Content to write"}},"required":["path","content"]}""";
+        """{"type":"object","properties":{"path":{"type":"string","description":"File path to write (must be under an allowed directory)"},"content":{"type":"string","description":"Content to write"}},"required":["path","content"]}""";
 
     public ToolActionDescriptor ResolveActionDescriptor(string argumentsJson) =>
         new() { IsMutation = true, RequiresApproval = true, Summary = "Write to file" };
