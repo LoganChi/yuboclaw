@@ -16,10 +16,13 @@ public sealed class SleepOrganizerService : IHostedService, IDisposable
     private readonly IChatClient _chatClient;
     private readonly RolloutStore _rolloutStore;
     private readonly SleepOrganizerConfig _config;
+    private readonly IActiveTaskTracker? _taskTracker;
     private readonly SemaphoreSlim _concurrencyGate;
     private readonly SemaphoreSlim _pollLock = new(1, 1);
     private readonly HashSet<string> _organizingSessionIds = [];
     private readonly object _setLock = new();
+    private DateTimeOffset _lastOrganizeTime = DateTimeOffset.MinValue;
+    private static readonly TimeSpan MinOrganizeInterval = TimeSpan.FromHours(3);
     private Timer? _timer;
     private CancellationTokenSource? _cts;
 
@@ -28,13 +31,15 @@ public sealed class SleepOrganizerService : IHostedService, IDisposable
         IMemoryStore memoryStore,
         IChatClient chatClient,
         RolloutStore rolloutStore,
-        SleepOrganizerConfig config)
+        SleepOrganizerConfig config,
+        IActiveTaskTracker? taskTracker = null)
     {
         _sessionManager = sessionManager;
         _memoryStore = memoryStore;
         _chatClient = chatClient;
         _rolloutStore = rolloutStore;
         _config = config;
+        _taskTracker = taskTracker;
         _concurrencyGate = new SemaphoreSlim(config.MaxConcurrentOrganizing, config.MaxConcurrentOrganizing);
     }
 
@@ -110,6 +115,10 @@ public sealed class SleepOrganizerService : IHostedService, IDisposable
 
     private async Task RunAsync(CancellationToken ct)
     {
+        // 0. 节流：距上次整理不足 3 小时直接跳过，无论是否空闲
+        if (DateTimeOffset.UtcNow - _lastOrganizeTime < MinOrganizeInterval)
+            return;
+
         // 1. 检测系统是否空闲
         var isIdle = await IsSystemIdleAsync(ct);
         if (!isIdle)
@@ -193,6 +202,7 @@ public sealed class SleepOrganizerService : IHostedService, IDisposable
         }
 
         Console.WriteLine("[SleepOrganizer] 整理批次全部完成");
+        _lastOrganizeTime = DateTimeOffset.UtcNow;
     }
 
     // ── 空闲检测 ───────────────────────────────────────────
@@ -201,6 +211,10 @@ public sealed class SleepOrganizerService : IHostedService, IDisposable
     {
         try
         {
+            // 优先检查全局任务跟踪器：任何长任务在跑都视为非空闲
+            if (_taskTracker is { IsBusy: true })
+                return false;
+
             var factory = _rolloutStore.GetDbContextFactory();
             await using var db = await factory.CreateDbContextAsync(ct);
 

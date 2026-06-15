@@ -627,7 +627,7 @@ public sealed class AgentRuntime : IAgentRuntime
 
     private void TrimHistoryIfNeeded(Session session)
     {
-        if (_maxHistoryTurns is > 0)
+        if (_maxHistoryTurns is >= 0)
         {
             session.TrimHistory(_maxHistoryTurns.Value);
         }
