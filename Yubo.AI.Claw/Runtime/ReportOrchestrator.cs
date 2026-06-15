@@ -1,0 +1,633 @@
+using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.AI;
+
+namespace Yubo.AI.Claw;
+
+/// <summary>
+/// 报告生成确定性管线。将报告流程拆为4个 Phase，每个 Phase 由独立的 AgentRuntime 执行。
+/// 代码控制 Phase 转换和工具可用性，LLM 负责创意工作（搜索词、报告内容、图片 prompt）。
+/// </summary>
+public sealed class ReportOrchestrator
+{
+    private readonly IChatClient _chatClient;
+    private readonly IReadOnlyList<ITool> _allTools;
+    private readonly string? _baseSystemPrompt;
+    private readonly CompactionPolicy? _compactionPolicy;
+    private readonly int? _maxHistoryTurns;
+
+    public ReportOrchestrator(
+        IChatClient chatClient,
+        IReadOnlyList<ITool> allTools,
+        string? baseSystemPrompt = null,
+        CompactionPolicy? compactionPolicy = null,
+        int? maxHistoryTurns = null)
+    {
+        _chatClient = chatClient;
+        _allTools = allTools;
+        _baseSystemPrompt = baseSystemPrompt;
+        _compactionPolicy = compactionPolicy;
+        _maxHistoryTurns = maxHistoryTurns;
+    }
+
+    public async Task<ReportResult> RunAsync(
+        Session session,
+        string userMessage,
+        RolloutWriter? rolloutWriter,
+        IReadOnlyList<IToolHook> externalHooks,
+        CancellationToken ct)
+    {
+        var state = new ReportPhaseState();
+        var collectorHook = new ReportStateCollectorHook();
+        var phaseHooks = externalHooks.Append(collectorHook).ToList();
+        var completedPhase = ReportPhase.None;
+
+        try
+        {
+            // ── Phase 1: 搜索 + 提炼 ──────────────────────────
+            Console.WriteLine("[ReportOrchestrator] === Phase 1/4: Search + Distill ===");
+            var searchResult = await RunSearchDistillPhase(session, userMessage, state, phaseHooks, rolloutWriter, ct);
+            state.SearchNotes = searchResult;
+            foreach (var link in collectorHook.CollectedSourceLinks)
+                state.SourceLinks.Add(link);
+            completedPhase = ReportPhase.SearchDistill;
+
+            // ── Phase 2: 创建文档 + 封面图 ─────────────────────
+            Console.WriteLine("[ReportOrchestrator] === Phase 2/4: Create Doc + Cover ===");
+            await RunCreateDocPhase(session, state, phaseHooks, rolloutWriter, ct);
+            state.DocumentId ??= collectorHook.LastDocumentId;
+            state.DocumentTitle ??= collectorHook.LastDocumentTitle;
+            state.CoverImagePath ??= collectorHook.LastImagePath;
+            completedPhase = ReportPhase.CreateDoc;
+
+            if (string.IsNullOrEmpty(state.DocumentId))
+            {
+                return ReportResult.Failed("文档创建失败，未获得 document_id。", completedPhase);
+            }
+
+            state.DocumentUrl = $"https://bytedance.feishu.cn/docx/{state.DocumentId}";
+
+            // ── Phase 3: 插入配图 ──────────────────────────────
+            Console.WriteLine("[ReportOrchestrator] === Phase 3/4: Insert Images ===");
+            collectorHook.ResetImages();
+            try
+            {
+                await RunInsertImagesPhase(session, state, phaseHooks, rolloutWriter, ct);
+                state.ImagesInserted = collectorHook.CollectedImagePaths.Count;
+            }
+            catch (Exception ex)
+            {
+                // 图片插入失败不应阻塞整个流程
+                Console.WriteLine($"[ReportOrchestrator] Phase 3 失败（继续 Phase 4）: {ex.Message}");
+            }
+            completedPhase = ReportPhase.InsertImages;
+
+            // ── Phase 4: 最终总结（纯代码） ─────────────────────
+            Console.WriteLine("[ReportOrchestrator] === Phase 4/4: Summarize (code) ===");
+            var summary = BuildSummary(state);
+            completedPhase = ReportPhase.Summarize;
+
+            return new ReportResult
+            {
+                Success = true,
+                Summary = summary,
+                DocumentId = state.DocumentId,
+                DocumentTitle = state.DocumentTitle,
+                DocumentUrl = state.DocumentUrl,
+                CompletedPhase = completedPhase
+            };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Console.WriteLine($"[ReportOrchestrator] 管线异常: {ex}");
+
+            // 文档已创建 → 返回文档链接作为降级结果
+            if (!string.IsNullOrEmpty(state.DocumentId))
+            {
+                return new ReportResult
+                {
+                    Success = true,
+                    Summary = $"📄 {state.DocumentTitle ?? "报告"}\n" +
+                              $"🔗 https://bytedance.feishu.cn/docx/{state.DocumentId}\n" +
+                              $"📌 报告已生成，配图可能不完整。",
+                    DocumentId = state.DocumentId,
+                    DocumentTitle = state.DocumentTitle,
+                    DocumentUrl = $"https://bytedance.feishu.cn/docx/{state.DocumentId}",
+                    CompletedPhase = completedPhase
+                };
+            }
+
+            return ReportResult.Failed(ex.Message, completedPhase);
+        }
+    }
+
+    // ── Phase 1: 搜索 + 提炼 ──────────────────────────────────
+
+    private async Task<string> RunSearchDistillPhase(
+        Session session, string userMessage, ReportPhaseState state,
+        IReadOnlyList<IToolHook> hooks, RolloutWriter? rolloutWriter, CancellationToken ct)
+    {
+        var phaseTools = _allTools
+            .Where(t => t.Name is "web_search" or "memory" or "memory_search")
+            .ToList();
+
+        var phasePrompt = """
+            你处于报告生成流程的第1阶段：搜索与提炼。
+
+            任务：
+            1. 根据用户需求，并行发起5-7个 web_search 查询，覆盖各个维度（热点新闻、财经要闻、科技动态、国际局势、政策监管、市场数据等）
+            2. 搜索完成后，将结果提炼为精简笔记（不超过800字）
+            3. 调用 memory 保存笔记，key 为 "report-notes-{今天日期}"
+            4. 最后返回提炼后的笔记内容作为纯文本
+
+            约束：
+            - 不要使用 web_fetch，搜索摘要已够用
+            - 笔记要精简：每个主题3-5条要点，每条不超过2行
+            - 删除重复内容，合并同类信息
+            - 完成后立即返回笔记文本，不要做其他操作
+            """;
+
+        var runtime = CreatePhaseRuntime(phaseTools, hooks, maxIterations: 8);
+        runtime.SetRolloutWriter(rolloutWriter);
+        try
+        {
+            var result = await runtime.RunAsync(
+                session, $"[Phase 1/4] {userMessage}", ct,
+                approvalCallback: (_, _, _) => new ValueTask<bool>(true),
+                systemPromptSuffix: phasePrompt);
+
+            if (string.IsNullOrWhiteSpace(result) || result.StartsWith("["))
+            {
+                Console.WriteLine("[ReportOrchestrator] Phase 1 搜索结果为空，用用户原始消息继续");
+                return userMessage;
+            }
+
+            return result;
+        }
+        finally
+        {
+            runtime.SetRolloutWriter(null);
+        }
+    }
+
+    // ── Phase 2: 创建文档 + 封面图（分步执行） ──────────────────
+
+    private async Task RunCreateDocPhase(
+        Session session, ReportPhaseState state,
+        IReadOnlyList<IToolHook> hooks, RolloutWriter? rolloutWriter, CancellationToken ct)
+    {
+        var notesPreview = state.SearchNotes ?? "(无搜索笔记)";
+        var sourcesBlock = BuildSourcesBlock(state.SourceLinks);
+
+        // ── Step 1: LLM 撰写报告正文（纯文本输出，不调工具）──
+        Console.WriteLine("[ReportOrchestrator]   Step 1/3: LLM 撰写报告正文");
+
+        var contentPrompt = $"""
+            你处于报告生成流程的第2阶段：撰写报告正文。
+
+            搜索笔记：
+            {notesPreview}
+
+            任务：
+            - 基于搜索笔记，撰写完整的分析报告（纯 Markdown 格式）
+            - 报告结构：## 摘要 → ## 分章节正文（2-4个章节）→ ## 总结
+            - 末尾附上「## 参考来源」章节，列出以下来源{sourcesBlock}
+
+            约束：
+            - 直接输出 Markdown 文本，不要调用任何工具
+            - 标题用 ## 和 ### 分级
+            - 总字数 1500-3000 字
+            - 数据和结论要有出处
+            - 第一行的 ## 标题即为报告标题
+            """;
+
+        var contentRuntime = CreatePhaseRuntime([], [], maxIterations: 1);
+        contentRuntime.SetRolloutWriter(rolloutWriter);
+        string reportContent;
+        try
+        {
+            reportContent = await contentRuntime.RunAsync(
+                session, "[Phase 2a] 撰写报告正文", ct,
+                approvalCallback: (_, _, _) => new ValueTask<bool>(true),
+                systemPromptSuffix: contentPrompt);
+        }
+        finally
+        {
+            contentRuntime.SetRolloutWriter(null);
+        }
+
+        if (string.IsNullOrWhiteSpace(reportContent))
+        {
+            Console.WriteLine("[ReportOrchestrator] Phase 2a 报告内容为空");
+            return;
+        }
+
+        // ── Step 2: 代码直接调用 feishu_cli create_doc（不经过 LLM）──
+        Console.WriteLine("[ReportOrchestrator]   Step 2/3: 创建飞书文档");
+
+        var docTitle = ExtractFirstHeading(reportContent) ?? "分析报告";
+        var feishuTool = _allTools.FirstOrDefault(t => t.Name == "feishu_cli");
+
+        if (feishuTool is not null)
+        {
+            var createArgs = JsonSerializer.Serialize(new Dictionary<string, string?>
+            {
+                ["action"] = "create_doc",
+                ["title"] = docTitle,
+                ["content"] = reportContent
+            });
+            var createResult = await feishuTool.ExecuteAsync(createArgs, ct);
+            var docId = ExtractJsonValue(createResult, "document_id");
+
+            if (!string.IsNullOrEmpty(docId))
+            {
+                state.DocumentId = docId;
+                state.DocumentTitle = docTitle;
+                Console.WriteLine($"[ReportOrchestrator]   文档创建成功: {docTitle} ({docId})");
+            }
+            else
+            {
+                Console.WriteLine($"[ReportOrchestrator]   文档创建失败: {Truncate(createResult, 200)}");
+            }
+        }
+
+        // ── Step 3: LLM 生成封面配图（只暴露 image_gen）──
+        Console.WriteLine("[ReportOrchestrator]   Step 3/3: 生成封面配图");
+
+        var imageTools = _allTools.Where(t => t.Name == "image_gen").ToList();
+        if (imageTools.Count > 0)
+        {
+            var imagePrompt = $"""
+                报告标题：{docTitle}
+
+                请调用 image_gen 生成一张与报告主题相关的封面配图。
+                - size 用 "1920x1080"
+                - prompt 要具体描述画面内容，体现报告核心主题
+                """;
+
+            var imageRuntime = CreatePhaseRuntime(imageTools, hooks, maxIterations: 2, overrideMaxHistoryTurns: 1);
+            imageRuntime.SetRolloutWriter(rolloutWriter);
+            try
+            {
+                await imageRuntime.RunAsync(
+                    session, "[Phase 2c] 生成封面配图", ct,
+                    approvalCallback: (_, _, _) => new ValueTask<bool>(true),
+                    systemPromptSuffix: imagePrompt);
+            }
+            finally
+            {
+                imageRuntime.SetRolloutWriter(null);
+            }
+        }
+    }
+
+    // ── Phase 3: 插入配图（确定性代码编排） ───────────────────
+
+    private async Task RunInsertImagesPhase(
+        Session session, ReportPhaseState state,
+        IReadOnlyList<IToolHook> hooks, RolloutWriter? rolloutWriter, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(state.DocumentId))
+        {
+            Console.WriteLine("[ReportOrchestrator] 跳过 Phase 3: 文档未创建");
+            return;
+        }
+
+        var feishuTool = _allTools.FirstOrDefault(t => t.Name == "feishu_cli");
+        var imageGenTool = _allTools.FirstOrDefault(t => t.Name == "image_gen");
+
+        if (feishuTool is null)
+        {
+            Console.WriteLine("[ReportOrchestrator] 跳过 Phase 3: feishu_cli 不可用");
+            return;
+        }
+
+        // Step 1: 读取文档结构，提取章节标题
+        Console.WriteLine("[ReportOrchestrator]   Step 1: 读取文档结构");
+        var readArgs = JsonSerializer.Serialize(new Dictionary<string, string?>
+        {
+            ["action"] = "read_doc",
+            ["document_id"] = state.DocumentId,
+            ["format"] = "pretty"
+        });
+        var readResult = await feishuTool.ExecuteAsync(readArgs, ct);
+        var headings = ExtractHeadings(readResult);
+        Console.WriteLine($"[ReportOrchestrator]   找到 {headings.Count} 个章节标题");
+
+        // Step 2: 插入封面图（如果有）
+        if (!string.IsNullOrEmpty(state.CoverImagePath))
+        {
+            Console.WriteLine("[ReportOrchestrator]   Step 2: 插入封面图");
+            try
+            {
+                var insertArgs = JsonSerializer.Serialize(new Dictionary<string, string?>
+                {
+                    ["action"] = "insert_media",
+                    ["document_id"] = state.DocumentId,
+                    ["file_path"] = state.CoverImagePath,
+                    ["image_width"] = "560",
+                    ["align"] = "center"
+                });
+                await feishuTool.ExecuteAsync(insertArgs, ct);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[ReportOrchestrator]   封面图插入失败: {ex.Message}");
+            }
+        }
+
+        // Step 3: 生成配图 prompt（LLM 单次调用）
+        if (imageGenTool is null || headings.Count == 0)
+        {
+            Console.WriteLine("[ReportOrchestrator]   跳过配图: image_gen 不可用或无章节标题");
+            return;
+        }
+
+        Console.WriteLine("[ReportOrchestrator]   Step 3: LLM 生成配图 prompt");
+        var headingsList = string.Join("\n", headings.Select((h, i) => $"  {i + 1}. {h}"));
+        var promptGenPrompt = $"""
+            你在为报告生成配图 prompt。
+
+            报告标题：{state.DocumentTitle}
+            文档章节：
+            {headingsList}
+
+            请为其中 2-3 个核心章节生成配图描述，每个描述一行，格式（必须用阿拉伯数字）：
+            数字序号|图片prompt描述
+
+            示例：
+            3|一幅等距视角的3D科技流水线插图...
+
+            要求：
+            - 序号必须是阿拉伯数字（1, 2, 3...），不要用中文数字
+            - prompt 描述要具体、可视化，适合 AI 生图
+            - 风格统一：专业商务风格，科技感
+            - 不要选摘要和总结章节
+            - 直接输出，不要调用任何工具
+            """;
+
+        var promptRuntime = CreatePhaseRuntime([], [], maxIterations: 1, overrideMaxHistoryTurns: 1);
+        promptRuntime.SetRolloutWriter(rolloutWriter);
+        string promptsText;
+        try
+        {
+            promptsText = await promptRuntime.RunAsync(
+                session, "[Phase 3] 生成配图 prompt", ct,
+                approvalCallback: (_, _, _) => new ValueTask<bool>(true),
+                systemPromptSuffix: promptGenPrompt);
+        }
+        finally
+        {
+            promptRuntime.SetRolloutWriter(null);
+        }
+
+        // Step 4: 逐张生成图片并插入
+        Console.WriteLine($"[ReportOrchestrator]   LLM prompt 输出: {Truncate(promptsText, 300)}");
+        var imagePrompts = ParseImagePrompts(promptsText, headings);
+        Console.WriteLine($"[ReportOrchestrator]   Step 4: 生成并插入 {imagePrompts.Count} 张配图");
+
+        foreach (var (headingIdx, imagePrompt) in imagePrompts)
+        {
+            try
+            {
+                // 调 LLM 生成图片
+                var genPrompt = $"请调用 image_gen 生成图片：{imagePrompt}，size 用 1024x1024";
+                var genRuntime = CreatePhaseRuntime(
+                    [imageGenTool], hooks, maxIterations: 2, overrideMaxHistoryTurns: 1);
+                genRuntime.SetRolloutWriter(rolloutWriter);
+                string genResult;
+                try
+                {
+                    genResult = await genRuntime.RunAsync(
+                        session, $"[Phase 3] 生成配图: {headingIdx}", ct,
+                        approvalCallback: (_, _, _) => new ValueTask<bool>(true),
+                        systemPromptSuffix: genPrompt);
+                }
+                finally
+                {
+                    genRuntime.SetRolloutWriter(null);
+                }
+
+                // 从 LLM 结果中提取图片路径
+                var imagePath = ExtractImagePath(genResult);
+                if (string.IsNullOrEmpty(imagePath))
+                {
+                    Console.WriteLine($"[ReportOrchestrator]   配图路径未找到，跳过");
+                    continue;
+                }
+
+                // 插入到对应章节后面
+                var selection = headings.Count > headingIdx ? headings[headingIdx] : null;
+                Console.WriteLine($"[ReportOrchestrator]   插入配图到: {selection}");
+
+                var insertArgs = JsonSerializer.Serialize(new Dictionary<string, string?>
+                {
+                    ["action"] = "insert_media",
+                    ["document_id"] = state.DocumentId,
+                    ["file_path"] = imagePath,
+                    ["image_width"] = "560",
+                    ["selection"] = selection,
+                    ["align"] = "center"
+                });
+                var insertResult = await feishuTool.ExecuteAsync(insertArgs, ct);
+                Console.WriteLine($"[ReportOrchestrator]   insert_media: {Truncate(insertResult, 100)}");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[ReportOrchestrator]   配图 {headingIdx} 失败: {ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>从文档内容中提取 h2/h3 标题（兼容单行 HTML 和多行 Markdown）</summary>
+    private static List<string> ExtractHeadings(string docContent)
+    {
+        var headings = new List<string>();
+
+        // HTML 格式：<h2>标题</h2>（可能在同一行）
+        var hMatches = System.Text.RegularExpressions.Regex.Matches(
+            docContent, @"<h[23][^>]*>([^<]+)</h[23]>");
+        foreach (System.Text.RegularExpressions.Match m in hMatches)
+        {
+            var text = m.Groups[1].Value.Trim();
+            if (!string.IsNullOrWhiteSpace(text) && text.Length > 1)
+                headings.Add(text);
+        }
+
+        // Markdown 格式：## 标题
+        if (headings.Count == 0)
+        {
+            foreach (var line in docContent.Split('\n'))
+            {
+                var trimmed = line.Trim();
+                if (trimmed.StartsWith("## ") || trimmed.StartsWith("### "))
+                {
+                    var text = trimmed.TrimStart('#', ' ').Trim();
+                    if (!string.IsNullOrWhiteSpace(text))
+                        headings.Add(text);
+                }
+            }
+        }
+
+        return headings;
+    }
+
+    /// <summary>解析 LLM 输出的配图描述（兼容多种格式）</summary>
+    private static List<(int headingIdx, string prompt)> ParseImagePrompts(string text, List<string> headings)
+    {
+        var result = new List<(int, string)>();
+
+        foreach (var line in text.Split('\n'))
+        {
+            var trimmed = line.Trim();
+            if (string.IsNullOrWhiteSpace(trimmed)) continue;
+
+            // 格式1: "序号|prompt"
+            var pipeIdx = trimmed.IndexOf('|');
+            if (pipeIdx > 0)
+            {
+                var numPart = trimmed[..pipeIdx].Trim();
+                if (int.TryParse(numPart, out var idx) && idx >= 1 && idx <= headings.Count)
+                {
+                    var prompt = trimmed[(pipeIdx + 1)..].Trim();
+                    if (!string.IsNullOrWhiteSpace(prompt))
+                        result.Add((idx - 1, prompt));
+                    continue;
+                }
+            }
+
+            // 格式2: "序号. prompt" 或 "序号、prompt"
+            var dotMatch = System.Text.RegularExpressions.Regex.Match(
+                trimmed, @"^(\d+)\s*[.、．]\s*(.+)$");
+            if (dotMatch.Success && int.TryParse(dotMatch.Groups[1].Value, out var idx2)
+                && idx2 >= 1 && idx2 <= headings.Count)
+            {
+                var prompt = dotMatch.Groups[2].Value.Trim();
+                if (!string.IsNullOrWhiteSpace(prompt))
+                    result.Add((idx2 - 1, prompt));
+                continue;
+            }
+
+            // 格式3: "章节标题：prompt" — 匹配已有标题
+            foreach (var heading in headings.Select((h, i) => (h, i)))
+            {
+                if (trimmed.StartsWith(heading.h) && trimmed.Length > heading.h.Length + 1)
+                {
+                    var sep = trimmed[heading.h.Length];
+                    if (sep is '：' or ':' or '|' or '—' or '-')
+                    {
+                        var prompt = trimmed[(heading.h.Length + 1)..].Trim();
+                        if (!string.IsNullOrWhiteSpace(prompt))
+                            result.Add((heading.i, prompt));
+                        break;
+                    }
+                }
+            }
+        }
+
+        return result.Take(3).ToList();
+    }
+
+    /// <summary>从 LLM 输出中提取图片文件路径</summary>
+    private static string? ExtractImagePath(string llmOutput)
+    {
+        // 匹配常见路径格式: C:\...\xxx.png 或 /tmp/xxx.png
+        var match = System.Text.RegularExpressions.Regex.Match(
+            llmOutput, @"[A-Za-z]:[\\\/][^\s"")\]]+\.(png|jpg|jpeg|webp)",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (match.Success)
+            return match.Value;
+
+        // Unix 路径
+        match = System.Text.RegularExpressions.Regex.Match(
+            llmOutput, @"\/tmp\/[^\s"")\]]+\.(png|jpg|jpeg|webp)",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return match.Success ? match.Value : null;
+    }
+
+    // ── Phase 4: 最终总结（纯代码，不调 LLM） ──────────────────
+
+    private static string BuildSummary(ReportPhaseState state)
+    {
+        var title = state.DocumentTitle ?? "报告";
+        var url = state.DocumentUrl ?? $"https://bytedance.feishu.cn/docx/{state.DocumentId}";
+        var digest = ExtractDigest(state.SearchNotes);
+
+        return $"📄 {title}\n🔗 {url}\n📌 {digest}";
+    }
+
+    private static string ExtractDigest(string? notes)
+    {
+        if (string.IsNullOrWhiteSpace(notes))
+            return $"报告已生成，配图 {(notes == null ? 0 : 0)} 张。";
+
+        // 取搜索笔记的前 150 字符，在句号或换行处截断
+        var text = notes.Replace('\n', ' ').Trim();
+        if (text.Length <= 150)
+            return text;
+
+        var cut = text.AsSpan(0, 150);
+        var lastPeriod = cut.LastIndexOfAny(['。', '，', ' ', ';']);
+        if (lastPeriod > 50)
+            return text[..lastPeriod] + "...";
+
+        return text[..150] + "...";
+    }
+
+    // ── 辅助方法 ──────────────────────────────────────────────
+
+    private static string BuildSourcesBlock(IReadOnlyList<SourceLink> links)
+    {
+        if (links.Count == 0)
+            return "。（无搜索来源）";
+
+        // lark-cli 的 markdown 解析器不支持 [text](url) 转飞书超链接，
+        // 直接输出 URL 让飞书自动识别为可点击链接
+        var sb = new StringBuilder("：\n");
+        foreach (var link in links)
+            sb.AppendLine($"  - {link.Title}: {link.Url}");
+        return sb.ToString().TrimEnd();
+    }
+
+    private AgentRuntime CreatePhaseRuntime(
+        IReadOnlyList<ITool> tools, IReadOnlyList<IToolHook> hooks, int maxIterations,
+        int? overrideMaxHistoryTurns = null)
+    {
+        return new AgentRuntime(
+            _chatClient, tools, _baseSystemPrompt, hooks,
+            maxHistoryTurns: overrideMaxHistoryTurns ?? _maxHistoryTurns,
+            maxIterations: maxIterations,
+            compactionPolicy: _compactionPolicy);
+    }
+
+    private static string? ExtractFirstHeading(string markdown)
+    {
+        foreach (var line in markdown.Split('\n'))
+        {
+            var trimmed = line.TrimStart();
+            if (trimmed.StartsWith("# "))
+                return trimmed[2..].Trim();
+            if (trimmed.StartsWith("## "))
+                return trimmed[3..].Trim();
+        }
+        return null;
+    }
+
+    private static string? ExtractJsonValue(string json, string key)
+    {
+        var pattern = $"\"{key}\"";
+        var idx = json.IndexOf(pattern, StringComparison.Ordinal);
+        if (idx < 0) return null;
+        var colon = json.IndexOf(':', idx + pattern.Length);
+        if (colon < 0) return null;
+        var start = json.IndexOf('"', colon + 1);
+        if (start < 0) return null;
+        var end = json.IndexOf('"', start + 1);
+        if (end < 0) return null;
+        return json[(start + 1)..end];
+    }
+
+    private static string Truncate(string value, int maxLength)
+        => value.Length <= maxLength ? value : value[..maxLength] + "...";
+
+}
