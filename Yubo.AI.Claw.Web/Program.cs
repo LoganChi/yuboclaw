@@ -156,6 +156,23 @@ if (!string.IsNullOrEmpty(imageGenKey))
     }, taskRegistry));
 }
 
+var videoGenKey = config["VideoGen:ApiKey"] ?? Environment.GetEnvironmentVariable("AGNES_API_KEY") ?? "";
+if (!string.IsNullOrEmpty(videoGenKey))
+{
+    tools.Add(new VideoGenTool(new VideoGenConfig
+    {
+        ApiKey = videoGenKey,
+        Model = config["VideoGen:Model"] ?? "agnes-video-v2.0",
+        Width = int.TryParse(config["VideoGen:Width"], out var vw) ? vw : 1152,
+        Height = int.TryParse(config["VideoGen:Height"], out var vh) ? vh : 768,
+        NumFrames = int.TryParse(config["VideoGen:NumFrames"], out var nf) ? nf : 121,
+        FrameRate = int.TryParse(config["VideoGen:FrameRate"], out var fr) ? fr : 24,
+        SyncWaitSeconds = int.TryParse(config["VideoGen:SyncWaitSeconds"], out var sw) ? sw : 90,
+        PollIntervalSeconds = int.TryParse(config["VideoGen:PollIntervalSeconds"], out var pi) ? pi : 8,
+        OutputDirectory = Path.Combine(Path.GetTempPath(), "yubo-claw-videos")
+    }, taskRegistry));
+}
+
 var searchApiKey = config["WebSearch:ApiKey"] ?? Environment.GetEnvironmentVariable("TAVILY_API_KEY") ?? "";
 if (!string.IsNullOrEmpty(searchApiKey))
 {

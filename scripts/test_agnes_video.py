@@ -117,7 +117,10 @@ def main():
 
     args = parser.parse_args()
 
-    client = httpx.Client(follow_redirects=True)
+    client = httpx.Client(
+        follow_redirects=True,
+        headers={"Authorization": f"Bearer {args.key}"},
+    )
 
     # ========== 查询已有任务模式 ==========
     if args.video_id:
