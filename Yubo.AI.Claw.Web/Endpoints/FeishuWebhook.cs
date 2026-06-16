@@ -172,8 +172,23 @@ public static class FeishuWebhookEndpoints
                     execution.Runtime.SetRolloutWriter(null);
                     // 用原始文本（非 effectiveText）提取文档引用
                     var textForPpt = attempt == 0 ? originalText : msg;
+
+                    // 没有 feishu 文档 URL 时，取上一轮 AI 回复作为直接内容源
+                    // 支持「上述内容整理成 PPT」「上面的整理一下」等上下文引用
+                    string? directContent = null;
+                    if (string.IsNullOrEmpty(ExtractFeishuDocId(textForPpt)))
+                    {
+                        var lastAssistantTurn = session.History.LastOrDefault(t => t.Role == "assistant");
+                        if (lastAssistantTurn is { Content.Length: > 0 })
+                        {
+                            directContent = lastAssistantTurn.Content;
+                            Console.WriteLine($"[PptOrchestrator] 无文档 URL，使用上一轮 AI 回复 ({directContent.Length} 字) 作为内容源");
+                        }
+                    }
+
                     var pptResult = await pptOrchestrator.RunAsync(
-                        session, textForPpt, documentId: null, rolloutWriter, execution.Hooks, ct);
+                        session, textForPpt, documentId: null, rolloutWriter, execution.Hooks, ct,
+                        directContent: directContent);
 
                     return pptResult.Success
                         ? pptResult.Summary!
@@ -220,6 +235,13 @@ public static class FeishuWebhookEndpoints
         var t = text.Trim().ToLowerInvariant();
         return t is "继续" or "continue" or "继续啊" or "接着来" or "接着做" or "继续做"
             || t.StartsWith("继续", StringComparison.Ordinal) && t.Length <= 6;
+    }
+
+    private static string? ExtractFeishuDocId(string message)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(
+            message, @"feishu\.cn/(?:docx|wiki)/([A-Za-z0-9]+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return match.Success ? match.Groups[1].Value : null;
     }
 
     private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max] + "...";

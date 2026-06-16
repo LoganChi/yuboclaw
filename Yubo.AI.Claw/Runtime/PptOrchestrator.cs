@@ -45,7 +45,8 @@ public sealed class PptOrchestrator
         string? documentId,
         RolloutWriter? rolloutWriter,
         IReadOnlyList<IToolHook> externalHooks,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? directContent = null)
     {
         // 标记 Busy —— 防止 SleepOrganizer 在长任务执行期间误判为空闲
         using var busy = _taskTracker?.BeginBusy();
@@ -57,32 +58,44 @@ public sealed class PptOrchestrator
             // ── Phase 1: 读取文档 + 结构分段 ──────────────────
             Console.WriteLine("[PptOrchestrator] === Phase 1/4: Read & Split ===");
 
-            if (string.IsNullOrEmpty(documentId))
+            List<DocumentSection> sections;
+            if (!string.IsNullOrWhiteSpace(directContent))
             {
-                // 先从用户消息中提取 document_id（URL 或纯 ID）
-                documentId = ExtractDocumentId(userMessage);
+                // 直接内容模式：跳过文档读取，把传入文本当作"文档"分段
+                Console.WriteLine($"[PptOrchestrator]   直接内容模式 ({directContent.Length} 字)，跳过文档读取");
+                sections = SplitByHeadings(directContent);
+                state.DocumentTitle = ExtractDirectContentTitle(userMessage);
             }
-
-            if (string.IsNullOrEmpty(documentId))
+            else
             {
-                // 没有 URL，尝试用文档名称搜索
-                var docName = ExtractDocumentName(userMessage);
-                if (!string.IsNullOrEmpty(docName))
+                if (string.IsNullOrEmpty(documentId))
                 {
-                    Console.WriteLine($"[PptOrchestrator]   未找到URL，搜索文档: {docName}");
-                    documentId = await SearchDocumentByNameAsync(docName, ct);
+                    // 先从用户消息中提取 document_id（URL 或纯 ID）
+                    documentId = ExtractDocumentId(userMessage);
                 }
+
+                if (string.IsNullOrEmpty(documentId))
+                {
+                    // 没有 URL，尝试用文档名称搜索
+                    var docName = ExtractDocumentName(userMessage);
+                    if (!string.IsNullOrEmpty(docName))
+                    {
+                        Console.WriteLine($"[PptOrchestrator]   未找到URL，搜索文档: {docName}");
+                        documentId = await SearchDocumentByNameAsync(docName, ct);
+                    }
+                }
+
+                if (string.IsNullOrEmpty(documentId))
+                {
+                    return PptResult.Failed("未找到文档链接，请提供飞书文档 URL 或文档名称。");
+                }
+
+                state.DocumentId = documentId;
+                sections = await ReadAndSplitDocAsync(documentId, ct);
+                state.DocumentTitle = sections.FirstOrDefault()?.Title ?? "PPT";
             }
 
-            if (string.IsNullOrEmpty(documentId))
-            {
-                return PptResult.Failed("未找到文档链接，请提供飞书文档 URL 或文档名称。");
-            }
-
-            state.DocumentId = documentId;
-            var sections = await ReadAndSplitDocAsync(documentId, ct);
             state.Sections = sections;
-            state.DocumentTitle = sections.FirstOrDefault()?.Title ?? "PPT";
 
             Console.WriteLine($"[PptOrchestrator]   文档分段完成: {sections.Count} 段, 总长 {sections.Sum(s => s.Content.Length)} 字");
 
@@ -440,6 +453,18 @@ public sealed class PptOrchestrator
             return match.Groups[1].Value;
 
         return null;
+    }
+
+    private static string ExtractDirectContentTitle(string message)
+    {
+        // 尝试从用户消息中抽主题描述：[「」『』《》【】] 包裹的内容
+        var match = Regex.Match(message, @"[「『《【](.+?)[」』》】]");
+        if (match.Success)
+            return Truncate(match.Groups[1].Value.Trim(), 50);
+
+        // 兜底：消息前 20 字
+        var fallback = message.Trim();
+        return string.IsNullOrEmpty(fallback) ? "对话内容整理" : Truncate(fallback, 20);
     }
 
     private static string? ExtractDocumentName(string message)
