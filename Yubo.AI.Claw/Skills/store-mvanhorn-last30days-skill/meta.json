@@ -1,0 +1,10 @@
+{
+  "Identifier": "mvanhorn-last30days-skill",
+  "Name": "last30days",
+  "Description": "\u7814\u7A76\u8FC7\u53BB30\u5929\u5185\u7684\u67D0\u4E2A\u8BDD\u9898\u3002\u4E5F\u53EF\u901A\u8FC7 \u0027last30\u0027 \u89E6\u53D1\u3002\u6765\u6E90\uFF1AReddit\u3001X\u3001YouTube\u3001Hacker News\u3001Polymarket\u3001\u7F51\u7EDC\u3002\u6210\u4E3A\u4E13\u5BB6\u5E76\u64B0\u5199\u53EF\u590D\u5236\u7C98\u8D34\u7684\u63D0\u793A\u8BED\u3002",
+  "Category": "search-research",
+  "Version": "2.5",
+  "Author": "mvanhorn",
+  "SourceUrl": "",
+  "InstalledAt": 1781768157843
+}

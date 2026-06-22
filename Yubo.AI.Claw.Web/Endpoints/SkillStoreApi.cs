@@ -97,7 +97,7 @@ public static class SkillStoreApiEndpoints
                 }
             }
 
-            // Write meta.json
+            // Write meta.json（重试 3 次：与 SKILL.md 一致，规避并发/杀软文件锁）
             var meta = new SkillStoreMeta
             {
                 Identifier = req.Identifier,
@@ -109,8 +109,20 @@ public static class SkillStoreApiEndpoints
                 SourceUrl = req.GithubSource ?? "",
                 InstalledAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
             };
-            await File.WriteAllTextAsync(metaFile, JsonSerializer.Serialize(meta,
-                new JsonSerializerOptions { WriteIndented = true }), ct);
+            var metaJson = JsonSerializer.Serialize(meta,
+                new JsonSerializerOptions { WriteIndented = true });
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    await File.WriteAllTextAsync(metaFile, metaJson, ct);
+                    break;
+                }
+                catch (IOException) when (attempt < 2)
+                {
+                    await Task.Delay(200 * (attempt + 1), ct);
+                }
+            }
 
             await reloadPromptAssets(ct);
 
@@ -138,6 +150,81 @@ public static class SkillStoreApiEndpoints
             await reloadPromptAssets(ct);
 
             return Results.Ok(new { Uninstalled = true, Identifier = identifier });
+        });
+
+        // PATCH /api/skill-store/{identifier}/enabled
+        // 只改 meta.json 的 Enabled 字段，不删目录、不动 SKILL.md/scripts。
+        // SkillLoader 在 reload 时读到 Enabled=false 就跳过这个 skill，AI 立刻用不上。
+        app.MapPatch("/api/skill-store/{identifier}/enabled", async (HttpContext ctx, string identifier, CancellationToken ct) =>
+        {
+            var safeId = SanitizeDirectoryName(identifier);
+            var skillDir = Path.Combine(skillsDir, $"{storePrefix}{safeId}");
+            var metaFile = Path.Combine(skillDir, "meta.json");
+
+            if (!File.Exists(metaFile))
+                return Results.NotFound(new { Error = "Skill meta not found in store." });
+
+            // 读 body：{ "enabled": true/false }
+            using var reader = new StreamReader(ctx.Request.Body);
+            var body = await reader.ReadToEndAsync(ct);
+            bool? enabled;
+            try
+            {
+                var patch = JsonSerializer.Deserialize<EnabledPatchRequest>(body, JsonOptions);
+                enabled = patch?.Enabled;
+            }
+            catch
+            {
+                return Results.BadRequest(new { Error = "Invalid JSON body." });
+            }
+            if (enabled is null)
+                return Results.BadRequest(new { Error = "'enabled' field is required (boolean)." });
+
+            // 读现有 meta.json → 改 Enabled → 写回。带 3 次重试规避文件锁。
+            SkillStoreMeta? meta = null;
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    var json = await File.ReadAllTextAsync(metaFile, ct);
+                    meta = JsonSerializer.Deserialize<SkillStoreMeta>(json, JsonOptions);
+                    break;
+                }
+                catch (IOException) when (attempt < 2)
+                {
+                    await Task.Delay(200 * (attempt + 1), ct);
+                }
+                catch (JsonException)
+                {
+                    return Results.BadRequest(new { Error = "Existing meta.json is malformed." });
+                }
+            }
+            if (meta is null)
+                return Results.BadRequest(new { Error = "Failed to read existing meta.json." });
+
+            if (meta.Enabled == enabled)
+                return Results.Ok(new { Identifier = identifier, Enabled = enabled }); // 幂等：无变化直接返回
+
+            meta.Enabled = enabled.Value;
+            var metaJson = JsonSerializer.Serialize(meta,
+                new JsonSerializerOptions { WriteIndented = true });
+
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    await File.WriteAllTextAsync(metaFile, metaJson, ct);
+                    break;
+                }
+                catch (IOException) when (attempt < 2)
+                {
+                    await Task.Delay(200 * (attempt + 1), ct);
+                }
+            }
+
+            await reloadPromptAssets(ct);
+
+            return Results.Ok(new { Identifier = identifier, Enabled = enabled });
         });
 
         // GET /api/skill-store/installed
@@ -245,11 +332,13 @@ public static class SkillStoreApiEndpoints
                 }
             }
 
-            if (string.IsNullOrWhiteSpace(subPath)) return null;
+            // 允许 skill 位于仓库根目录（subPath 为空）。
+            // 之前的 return null 会让 last30days-skill 这类"仓库根=skill"的情况走到 Content-only 分支，
+            // 结果只写 SKILL.md，丢失所有 scripts/。
             return (owner, repo, gitRef, subPath);
         }
 
-        // Shorthand: "owner/repo/path[?ref=branch]"
+        // Shorthand: "owner/repo/path[?ref=branch]" 或 "owner/repo"（仓库根=skill）
         var refBranch = "main";
         var pathPart = source;
         var qIdx = source.IndexOf('?');
@@ -262,9 +351,11 @@ public static class SkillStoreApiEndpoints
         }
 
         var parts = pathPart.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length < 3) return null;
+        if (parts.Length < 2) return null;
 
-        return (parts[0], parts[1], refBranch, string.Join('/', parts[2..]));
+        // parts.Length == 2：仓库根即 skill，subPath 为空。
+        var subPathFromShorthand = parts.Length > 2 ? string.Join('/', parts[2..]) : "";
+        return (parts[0], parts[1], refBranch, subPathFromShorthand);
     }
 
     // ── ZIP download + extract (Codex pattern) ─────────────────────
@@ -300,13 +391,20 @@ public static class SkillStoreApiEndpoints
         var archiveRoot = topDirs[0];
 
         // 3. Build the expected prefix: "{archiveRoot}/{skillPath}/"
+        // 当 skillPath 为空（skill 在仓库根）时，prefix 就是 "{archiveRoot}/"，
+        // 否则字符串插值会产生 "{archiveRoot}//"（双斜杠），匹配不到任何条目。
         var normalizedSkillPath = skillPath.TrimEnd('/');
-        var prefix = $"{archiveRoot}/{normalizedSkillPath}/";
+        var prefix = string.IsNullOrEmpty(normalizedSkillPath)
+            ? $"{archiveRoot}/"
+            : $"{archiveRoot}/{normalizedSkillPath}/";
+        var rootEntryFullName = string.IsNullOrEmpty(normalizedSkillPath)
+            ? archiveRoot
+            : $"{archiveRoot}/{normalizedSkillPath}";
 
         // 4. Filter entries that belong to this skill
         var skillEntries = zipArchive.Entries
             .Where(e => e.FullName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
-                        || e.FullName.Equals($"{archiveRoot}/{normalizedSkillPath}", StringComparison.OrdinalIgnoreCase))
+                        || e.FullName.Equals(rootEntryFullName, StringComparison.OrdinalIgnoreCase))
             .ToList();
 
         if (skillEntries.Count == 0)
@@ -396,6 +494,8 @@ public static class SkillStoreApiEndpoints
         string? Version,
         string? Author,
         string? GithubSource);
+
+    private sealed record EnabledPatchRequest(bool? Enabled);
 }
 
 public sealed class SkillStoreMeta
@@ -408,4 +508,7 @@ public sealed class SkillStoreMeta
     public string Author { get; set; } = "";
     public string SourceUrl { get; set; } = "";
     public long InstalledAt { get; set; }
+    // false 时 SkillLoader 跳过此 skill（仅对 store- 前缀目录生效）。
+    // 默认 true：老 meta.json 没这字段，反序列化时拿默认值，视为启用，兼容历史数据。
+    public bool Enabled { get; set; } = true;
 }

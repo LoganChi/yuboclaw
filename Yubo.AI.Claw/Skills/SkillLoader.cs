@@ -37,6 +37,16 @@ public static class SkillLoader
         // 子目录中的 SKILL.md
         foreach (var subDir in Directory.GetDirectories(directory))
         {
+            // 商店安装的 skill（store- 前缀）：读 meta.json，Enabled=false 时跳过。
+            // 非 store- 前缀（仓库内置 skill）不碰，照常加载。
+            // 失败/缺字段时按 enabled=true 处理，兼容老数据 + 防御性。
+            var dirName = Path.GetFileName(subDir);
+            if (dirName.StartsWith("store-", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!IsStoreSkillEnabled(subDir))
+                    continue;
+            }
+
             var skillFile = Path.Combine(subDir, "SKILL.md");
             if (File.Exists(skillFile))
             {
@@ -47,6 +57,31 @@ public static class SkillLoader
         }
 
         return skills;
+    }
+
+    /// <summary>
+    /// 读取 store- 前缀目录下的 meta.json，判断 Enabled 字段。
+    /// meta.json 不存在 / 解析失败 / 无 Enabled 字段时返回 true（向后兼容）。
+    /// </summary>
+    private static bool IsStoreSkillEnabled(string skillDir)
+    {
+        var metaFile = Path.Combine(skillDir, "meta.json");
+        if (!File.Exists(metaFile)) return true;
+
+        try
+        {
+            var json = File.ReadAllText(metaFile);
+            using var doc = JsonDocument.Parse(json);
+            // 没出现 Enabled 字段视为 true（兼容历史 meta.json）
+            if (!doc.RootElement.TryGetProperty("Enabled", out var enabledEl))
+                return true;
+            return enabledEl.ValueKind == JsonValueKind.False ? false : true;
+        }
+        catch
+        {
+            // meta.json 损坏/JSON 错误：不阻断加载，按启用处理。
+            return true;
+        }
     }
 
     /// <summary>解析单个 SKILL.md 文件。</summary>
