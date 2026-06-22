@@ -1,4 +1,5 @@
 using System.ClientModel;
+using System.ClientModel.Primitives;
 using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
@@ -22,7 +23,14 @@ var llmModel = config["LLM:Model"] ?? "glm-5.1";
 var openAiOptions = new OpenAIClientOptions
 {
     Endpoint = new Uri(llmEndpoint),
-    NetworkTimeout = TimeSpan.FromMinutes(5)
+    // NetworkTimeout: 单次 HTTP 调用上限。
+    // Phase 2 撰写报告正文（1500-3000 字）在 GLM-5.1 长 context 下需要 2-3 分钟，
+    // 设短了（如 90s）会让正常长任务直接超时失败。
+    // 5 分钟是兜底（防止真的 hang 死），由上层 BuildNaturalLanguageSummaryAsync 等加更短超时。
+    NetworkTimeout = TimeSpan.FromMinutes(5),
+    // 禁用 SDK 内置重试：默认 maxRetries=4，超时会重试 4 次（总耗时 4×5min=20min），
+    // 用户等不起。超时和 429 由 AgentRuntime 的 IsTransientLlmError 自己处理（指数退避）。
+    RetryPolicy = new ClientRetryPolicy(maxRetries: 0)
 };
 var chatClient = new OpenAIClient(new ApiKeyCredential(llmApiKey), openAiOptions)
     .GetChatClient(llmModel)
