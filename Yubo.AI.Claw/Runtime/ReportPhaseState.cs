@@ -12,6 +12,8 @@ public sealed class ReportPhaseState
     public string? DocumentTitle { get; set; }
     public string? DocumentUrl { get; set; }
     public string? CoverImagePath { get; set; }
+    /// <summary>Phase 2 生成的报告 markdown 正文。供 Phase 4 自然语言总结引用。</summary>
+    public string? ReportContent { get; set; }
 
     // Phase 3 输出
     public List<string> InsertedImagePaths { get; } = [];

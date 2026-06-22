@@ -54,7 +54,6 @@ public static class FeishuWebhookEndpoints
                         ? "用户要求继续。请基于现有上下文继续，不要重复已完成工作。"
                         : text;
 
-                    var earlyNotified = false;
                     var reply = await RunWithAutoContinueAsync(
                         runtimeFactory,
                         reportOrchestrator,
@@ -66,6 +65,9 @@ public static class FeishuWebhookEndpoints
                         ct,
                         hooks =>
                         {
+                            // 过程中若文档已创建，立即发"文档已创建"通知给用户即时反馈
+                            // 注意：这只是阶段性通知，最终自然语言总结在下面统一发送，
+                            // 不再用 earlyNotified 标记替换掉 reply。
                             var progressHook = hooks.OfType<ConsoleProgressHook>().FirstOrDefault();
                             if (progressHook is null || onDocCreated is null)
                                 return;
@@ -75,7 +77,6 @@ public static class FeishuWebhookEndpoints
                                 var docUrl = $"https://www.feishu.cn/docx/{docId}";
                                 var notifyMsg = $"文档已创建，正在生成配图...\n[{docTitle}]({docUrl})";
                                 await feishuChannel.SendAsync(chatId, notifyMsg, innerCt);
-                                earlyNotified = true;
                             };
                         });
 
@@ -87,14 +88,10 @@ public static class FeishuWebhookEndpoints
                         return;
                     }
 
-                    if (earlyNotified)
-                    {
-                        await feishuChannel.SendAsync(chatId, "报告配图已全部插入完成。", CancellationToken.None);
-                    }
-                    else
-                    {
-                        await feishuChannel.SendAsync(chatId, reply, CancellationToken.None);
-                    }
+                    // 任务完成：统一发 reply（自然语言总结）。
+                    // 即使过程中已发过"文档已创建"的阶段性通知，最终总结也必须发，
+                    // 这是用户感知任务成果的唯一入口。
+                    await feishuChannel.SendAsync(chatId, reply, CancellationToken.None);
                 }
                 catch (Exception ex)
                 {

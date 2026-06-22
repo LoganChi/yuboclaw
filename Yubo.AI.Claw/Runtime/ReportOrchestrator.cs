@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.AI;
 
 namespace Yubo.AI.Claw;
@@ -47,7 +48,10 @@ public sealed class ReportOrchestrator
             // ── Phase 1: 搜索 + 提炼 ──────────────────────────
             Console.WriteLine("[ReportOrchestrator] === Phase 1/4: Search + Distill ===");
             var searchResult = await RunSearchDistillPhase(session, userMessage, state, phaseHooks, rolloutWriter, ct);
-            state.SearchNotes = searchResult;
+            // 代码层兜底：剥离笔记里的飞书文档 URL。
+            // 根因：web_search 全失败时 LLM 会从 memory_search 读到旧会话摘要，
+            // 摘要里残留着历史 doc URL（往往是空文档），不让 Phase 2 LLM 看到它们。
+            state.SearchNotes = StripFeishuUrls(searchResult);
             foreach (var link in collectorHook.CollectedSourceLinks)
                 state.SourceLinks.Add(link);
             completedPhase = ReportPhase.SearchDistill;
@@ -82,9 +86,14 @@ public sealed class ReportOrchestrator
             }
             completedPhase = ReportPhase.InsertImages;
 
-            // ── Phase 4: 最终总结（纯代码） ─────────────────────
-            Console.WriteLine("[ReportOrchestrator] === Phase 4/4: Summarize (code) ===");
-            var summary = BuildSummary(state);
+            // ── Phase 4: 自然语言总结（LLM 写，带超时降级） ─────
+            // 设计原则见 FeishuWebhook：不管 PPT / Report / 自由 LLM 哪条路径，
+            // 任务最后一棒都必须是 LLM 写的人话总结，不能是执行回执。
+            Console.WriteLine("[ReportOrchestrator] === Phase 4/4: Natural Language Summary ===");
+            var receipt = BuildSummary(state); // 执行回执，作为 LLM 总结的降级 fallback
+            var summary = await BuildNaturalLanguageSummaryAsync(
+                userMessage, state.DocumentTitle ?? "报告", state.ReportContent,
+                state.DocumentUrl, receipt, ct);
             completedPhase = ReportPhase.Summarize;
 
             return new ReportResult
@@ -128,7 +137,7 @@ public sealed class ReportOrchestrator
         IReadOnlyList<IToolHook> hooks, RolloutWriter? rolloutWriter, CancellationToken ct)
     {
         var phaseTools = _allTools
-            .Where(t => t.Name is "web_search" or "memory" or "memory_search")
+            .Where(t => t.Name is "web_search" or "web_fetch" or "memory" or "memory_search")
             .ToList();
 
         var phasePrompt = """
@@ -136,18 +145,23 @@ public sealed class ReportOrchestrator
 
             任务：
             1. 根据用户需求，并行发起5-7个 web_search 查询，覆盖各个维度（热点新闻、财经要闻、科技动态、国际局势、政策监管、市场数据等）
-            2. 搜索完成后，将结果提炼为精简笔记（不超过800字）
-            3. 调用 memory 保存笔记，key 为 "report-notes-{今天日期}"
-            4. 最后返回提炼后的笔记内容作为纯文本
+            2. 对搜索中发现的重要线索，可选择性使用 web_fetch 深入阅读（最多3个页面），获取关键细节、数据、引用
+            3. 将所有搜索结果整理为详细笔记（2000-4000字），包含：
+               - 每个主题的关键事实、具体数据、时间、来源
+               - 不同来源的交叉验证
+               - 重要引用原文（简短）
+               - 趋势分析和关联点
+            4. 调用 memory 保存笔记，key 为 "report-notes-{今天日期}"
+            5. 最后返回完整笔记内容作为纯文本
 
             约束：
-            - 不要使用 web_fetch，搜索摘要已够用
-            - 笔记要精简：每个主题3-5条要点，每条不超过2行
-            - 删除重复内容，合并同类信息
-            - 完成后立即返回笔记文本，不要做其他操作
+            - 笔记要详实：保留足够细节供下一阶段撰写报告，不要过度压缩
+            - 每个主题5-10条要点，保留关键数据和具体信息
+            - 删除明显重复的内容，但保留不同角度的信息
+            - 完成后返回笔记文本，不要做其他操作
             """;
 
-        var runtime = CreatePhaseRuntime(phaseTools, hooks, maxIterations: 8);
+        var runtime = CreatePhaseRuntime(phaseTools, hooks, maxIterations: 10);
         runtime.SetRolloutWriter(rolloutWriter);
         try
         {
@@ -177,10 +191,32 @@ public sealed class ReportOrchestrator
         IReadOnlyList<IToolHook> hooks, RolloutWriter? rolloutWriter, CancellationToken ct)
     {
         var notesPreview = state.SearchNotes ?? "(无搜索笔记)";
+        var hasSources = state.SourceLinks.Count > 0;
         var sourcesBlock = BuildSourcesBlock(state.SourceLinks);
 
         // ── Step 1: LLM 撰写报告正文（纯文本输出，不调工具）──
-        Console.WriteLine("[ReportOrchestrator]   Step 1/3: LLM 撰写报告正文");
+        Console.WriteLine($"[ReportOrchestrator]   Step 1/3: LLM 撰写报告正文 (sources={state.SourceLinks.Count})");
+
+        // 用户诉求：参考来源链接是必要的（外部原始报道），但绝不能出现飞书文档 URL。
+        // 之前的 bug：web_search 全失败时，LLM 从 memory_search 读到旧会话摘要里的飞书 doc URL
+        // （很可能是历史上自由循环 create_doc 不带 content 留下的空文档），把它当参考源塞进新报告。
+        string sourcesDirective;
+        if (hasSources)
+        {
+            sourcesDirective = $"""
+                - 末尾附上「## 参考来源」章节，**仅使用以下外部来源**：
+                {sourcesBlock}
+                - 不要在参考来源里添加上述列表之外的任何 URL
+                """;
+        }
+        else
+        {
+            sourcesDirective = """
+                - 本轮外部搜索全部失败，没有可引用的外部来源
+                - 不要写「## 参考来源」章节
+                - 报告开头用一段明确说明「本报告基于历史笔记生成，未接入实时搜索，请谨慎参考」
+                """;
+        }
 
         var contentPrompt = $"""
             你处于报告生成流程的第2阶段：撰写报告正文。
@@ -190,15 +226,21 @@ public sealed class ReportOrchestrator
 
             任务：
             - 基于搜索笔记，撰写完整的分析报告（纯 Markdown 格式）
-            - 报告结构：## 摘要 → ## 分章节正文（2-4个章节）→ ## 总结
-            - 末尾附上「## 参考来源」章节，列出以下来源{sourcesBlock}
+            - 报告结构：## 摘要 → ## 分章节正文（3-6个章节，每章节有充分的论述和数据）→ ## 总结
+            {sourcesDirective}
 
             约束：
             - 直接输出 Markdown 文本，不要调用任何工具
             - 标题用 ## 和 ### 分级
-            - 总字数 1500-3000 字
-            - 数据和结论要有出处
+            - 总字数 4000-8000 字，每个章节要有深度分析，不要只列要点
             - 第一行的 ## 标题即为报告标题
+            - **正文（## 摘要、## 分章节正文、## 总结这些章节）里禁止出现任何 URL**
+              不管是外部链接、飞书链接还是其他链接，正文必须是纯文本叙述
+              如果一定要引用数据出处，用文字描述（如"据新华社报道"），不要写 URL
+            - **只有「## 参考来源」章节允许出现 URL**，且只允许外部网页（新闻、报道、文章、官方公告）
+            - **绝对禁止**在报告任何位置出现飞书文档链接
+              （feishu.cn、bytedance.feishu.cn、larksuite.com 域名，或路径含 /docx/、/wiki/、/sheets/、/base/）
+            - 搜索笔记里如果出现飞书文档 URL，那是历史会话残留，**必须忽略**
             """;
 
         var contentRuntime = CreatePhaseRuntime([], [], maxIterations: 1);
@@ -243,6 +285,7 @@ public sealed class ReportOrchestrator
             {
                 state.DocumentId = docId;
                 state.DocumentTitle = docTitle;
+                state.ReportContent = reportContent;
                 Console.WriteLine($"[ReportOrchestrator]   文档创建成功: {docTitle} ({docId})");
             }
             else
@@ -574,6 +617,66 @@ public sealed class ReportOrchestrator
         return text[..150] + "...";
     }
 
+    // ── 最后一棒：自然语言总结 ──────────────────────────
+    // 设计原则见 FeishuWebhook：不管 PPT / Report / 自由 LLM 哪条路径，
+    // 任务最后一棒都必须是 LLM 写的人话总结，不能是执行回执。
+    // 带 30s 超时降级，避免 GLM-5.1 长 context 下 hang 导致最终无回复。
+
+    private async Task<string> BuildNaturalLanguageSummaryAsync(
+        string userMessage, string title, string? reportContent,
+        string? documentUrl, string fallbackReceipt, CancellationToken ct)
+    {
+        const int summaryTimeoutSeconds = 30;
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(summaryTimeoutSeconds));
+
+        try
+        {
+            var contentDigest = Truncate(reportContent ?? "(报告正文未保存)", 2000);
+            var urlLine = string.IsNullOrEmpty(documentUrl) ? "" : $"\n\n📄 报告链接：{documentUrl}";
+
+            var prompt = $"""
+你刚刚为用户完成了一份分析报告。请基于以下信息，给用户写一段 150-300 字的自然语言总结。
+
+用户原始诉求：
+{Truncate(userMessage, 500)}
+
+报告标题：{title}
+
+报告正文（前 2000 字）：
+{contentDigest}
+
+要求：
+- 第一人称"我"，告诉用户你做了什么、关键结论是什么
+- 自然口语化，不要堆砌 emoji
+- 不要写"已生成""已上传"这种执行回执式的播报
+- 结尾用一行附上报告链接
+""";
+
+            var messages = new List<ChatMessage>
+            {
+                new(ChatRole.System, "你是一名简洁专业的助手，正在向用户汇报刚完成的工作成果。"),
+                new(ChatRole.User, prompt)
+            };
+
+            var response = await _chatClient.GetResponseAsync(messages, options: null, timeoutCts.Token);
+            var text = response.Text?.Trim();
+            return string.IsNullOrWhiteSpace(text)
+                ? fallbackReceipt
+                : text + urlLine;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            Console.WriteLine($"[ReportOrchestrator] 自然语言总结超时 (>{summaryTimeoutSeconds}s)，降级到执行回执");
+            return fallbackReceipt;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[ReportOrchestrator] 自然语言总结失败，降级到执行回执: {ex.Message}");
+            return fallbackReceipt;
+        }
+    }
+
     // ── 辅助方法 ──────────────────────────────────────────────
 
     private static string BuildSourcesBlock(IReadOnlyList<SourceLink> links)
@@ -593,11 +696,16 @@ public sealed class ReportOrchestrator
         IReadOnlyList<ITool> tools, IReadOnlyList<IToolHook> hooks, int maxIterations,
         int? overrideMaxHistoryTurns = null)
     {
+        // maxExposure 必须为 OnDemand：image_gen 的 Exposure = OnDemand，
+        // 若用默认 Direct 会被 AgentRuntime 的工具过滤（t.Exposure <= maxExposure）排除，
+        // 导致 Phase 2c 封面图、Phase 3 配图都看不到 image_gen，LLM 只能回复"没有图片生成工具"。
+        // 每个 Phase 已显式传入 phaseTools 子集，不会因此误暴露 goal/task/mcp 等其他 OnDemand 工具。
         return new AgentRuntime(
             _chatClient, tools, _baseSystemPrompt, hooks,
             maxHistoryTurns: overrideMaxHistoryTurns ?? _maxHistoryTurns,
             maxIterations: maxIterations,
-            compactionPolicy: _compactionPolicy);
+            compactionPolicy: _compactionPolicy,
+            maxExposure: ToolExposure.OnDemand);
     }
 
     private static string? ExtractFirstHeading(string markdown)
@@ -629,5 +737,20 @@ public sealed class ReportOrchestrator
 
     private static string Truncate(string value, int maxLength)
         => value.Length <= maxLength ? value : value[..maxLength] + "...";
+
+    /// <summary>
+    /// 剥离文本中的飞书文档 URL，避免历史会话残留的 doc URL（往往是空文档）
+    /// 被 Phase 2 LLM 当参考源塞进新报告。
+    /// 匹配：https://[xxx.]feishu.cn/(docx|wiki|sheets|base|drive)/xxx 等。
+    /// </summary>
+    private static string StripFeishuUrls(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return text ?? string.Empty;
+
+        return Regex.Replace(text,
+            @"https?://(?:[a-z0-9-]+\.)*(?:feishu\.cn|feishu\.net|larksuite\.com|bytedance\.net)/(?:docx|wiki|sheets|base|drive|docs)/[A-Za-z0-9]+[^\s)\]]*",
+            "[已移除飞书文档链接]",
+            RegexOptions.IgnoreCase);
+    }
 
 }
