@@ -152,6 +152,23 @@ public sealed class FeishuCliTool : ITool
         var selection = root.GetString("selection");
         var align = root.GetString("align");
 
+        // 防御：LLM 偶尔会把图片 URL（https://...）当成本地 file_path 传入，
+        // Path.GetDirectoryName 会把 "https:" 解析成 "s:" 盘符，得到非法目录。
+        // 这里直接拦截，避免在错误的工作目录上反复重试。
+        if (Uri.IsWellFormedUriString(filePath, UriKind.Absolute)
+            && (filePath.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                || filePath.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
+        {
+            return ToolJson.Serialize(new
+            {
+                ok = false,
+                error = $"file_path 必须是本地路径，但收到 URL：{filePath}。请先 download 到本地，或使用 image_gen 工具生成的本地路径。"
+            });
+        }
+
+        if (!File.Exists(filePath))
+            return ToolJson.Error($"Image file not found: {filePath}");
+
         // lark CLI 要求相对路径，所以切到图片目录
         var dir = Path.GetDirectoryName(filePath);
         var fileName = Path.GetFileName(filePath);
