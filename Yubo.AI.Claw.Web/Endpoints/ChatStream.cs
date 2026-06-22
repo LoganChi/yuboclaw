@@ -51,12 +51,17 @@ public static class ChatStreamEndpoints
 
                 if (existingGoal is not null && existingGoal.State == GoalState.Active)
                 {
+                    await WriteEventAsync(ctx,
+                        AgentStreamEvent.GoalStarted(existingGoal.Id, existingGoal.Description), cts.Token);
+
                     await foreach (var evt in execution.TurnEngine.RunStreamingAsync(
                         session, req.Message, existingGoal, cts.Token,
                         approvalCallback: (_, _, _) => new ValueTask<bool>(true)))
                     {
-                        await WriteEventAsync(ctx, evt, cts.Token);
+                        await WriteEventAsync(ctx, evt with { GoalId = existingGoal.Id }, cts.Token);
                     }
+
+                    await TryEmitGoalCompletedAsync(ctx, goalStore, session.Id, cts.Token);
                 }
                 else
                 {
@@ -84,6 +89,9 @@ public static class ChatStreamEndpoints
                         var newGoal = await goalStore.LoadAsync(session.Id, cts.Token);
                         if (newGoal is not null && newGoal.State == GoalState.Active)
                         {
+                            await WriteEventAsync(ctx,
+                                AgentStreamEvent.GoalStarted(newGoal.Id, newGoal.Description), cts.Token);
+
                             const string continueMessage = "继续执行目标";
                             var goalExecution = await runtimeFactory.CreateAsync(session, continueMessage, newGoal, cts.Token);
                             goalExecution.Runtime.SetRolloutWriter(rolloutWriter);
@@ -94,10 +102,12 @@ public static class ChatStreamEndpoints
                                 session, continueMessage, newGoal, cts.Token,
                                 approvalCallback: (_, _, _) => new ValueTask<bool>(true)))
                             {
-                                await WriteEventAsync(ctx, evt, cts.Token);
+                                await WriteEventAsync(ctx, evt with { GoalId = newGoal.Id }, cts.Token);
                             }
 
                             goalExecution.Runtime.SetRolloutWriter(null);
+
+                            await TryEmitGoalCompletedAsync(ctx, goalStore, session.Id, cts.Token);
                         }
                     }
                 }
@@ -140,6 +150,29 @@ public static class ChatStreamEndpoints
         session.SetRecentActivatedSkills(plan.Skills.Select(skill => skill.Name));
         session.SetRecentActivatedTools(plan.VisibleTools.Select(tool => tool.Name));
         session.SetRecentActivatedMcpCapabilities(plan.McpCapabilities.Select(capability => capability.Name));
+    }
+
+    /// <summary>
+    /// 在 TurnEngine 执行结束后检查 Goal 状态；若已真正结束（Complete/Blocked/BudgetLimited），
+    /// 下发 goal_completed 事件让前端把任务容器标记为终态。本轮 SSE 流结束但 Goal 仍 Active 时不发。
+    /// </summary>
+    private static async Task TryEmitGoalCompletedAsync(
+        HttpContext ctx, GoalStore goalStore, string sessionId, CancellationToken ct)
+    {
+        try
+        {
+            var goal = await goalStore.LoadAsync(sessionId, ct);
+            if (goal is not null && goal.State is GoalState.Complete or GoalState.Blocked or GoalState.BudgetLimited)
+            {
+                await WriteEventAsync(ctx,
+                    AgentStreamEvent.GoalCompleted(goal.Id, goal.State.ToString()), ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[ChatStream] emit goal_completed failed: {ex.Message}");
+        }
     }
 
     private static async Task WriteEventAsync(HttpContext ctx, AgentStreamEvent evt, CancellationToken ct)
