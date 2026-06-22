@@ -181,13 +181,32 @@ if (!string.IsNullOrEmpty(videoGenKey))
     }, taskRegistry));
 }
 
-var searchApiKey = config["WebSearch:ApiKey"] ?? Environment.GetEnvironmentVariable("TAVILY_API_KEY") ?? "";
-if (!string.IsNullOrEmpty(searchApiKey))
+// WebSearch key 解析优先级：
+//   1) WebSearch:ApiKeys（数组，推荐，支持多 key 轮询）
+//   2) WebSearch:ApiKey（单值，向后兼容）
+//   3) TAVILY_API_KEYS 环境变量（逗号分隔，部署场景）
+//   4) TAVILY_API_KEY 环境变量（单值，向后兼容）
+var searchApiKeys = config.GetSection("WebSearch:ApiKeys").Get<string[]>() ?? Array.Empty<string>();
+var searchSingleKey = config["WebSearch:ApiKey"] ?? Environment.GetEnvironmentVariable("TAVILY_API_KEY") ?? "";
+var searchEnvMulti = Environment.GetEnvironmentVariable("TAVILY_API_KEYS") ?? "";
+
+var searchKeyList = new List<string>(searchApiKeys.Where(k => !string.IsNullOrWhiteSpace(k)));
+if (!string.IsNullOrWhiteSpace(searchSingleKey) && !searchKeyList.Contains(searchSingleKey))
+    searchKeyList.Add(searchSingleKey);
+foreach (var k in searchEnvMulti.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+{
+    if (!searchKeyList.Contains(k))
+        searchKeyList.Add(k);
+}
+
+if (searchKeyList.Count > 0)
 {
     tools.Add(new WebSearchTool(new WebSearchConfig
     {
         Provider = config["WebSearch:Provider"] ?? "tavily",
-        ApiKey = searchApiKey,
+        ApiKey = searchSingleKey,
+        ApiKeys = searchKeyList,
+        KeyCooldownSeconds = int.TryParse(config["WebSearch:KeyCooldownSeconds"], out var kcs) ? kcs : 60,
         MaxResults = 5
     }));
 }
