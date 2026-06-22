@@ -130,11 +130,19 @@ public sealed class PptOrchestrator
             state.PptFilePath = filePath;
             state.PptFileUrl = fileUrl;
 
-            var summary = fileUrl != null
+            // 执行回执：URL/路径 + 状态。作为 LLM 总结超时/失败时的降级 fallback。
+            var receipt = fileUrl != null
                 ? $"📊 {state.DocumentTitle}.pptx\n🔗 {fileUrl}\n📌 PPT 已生成并上传到飞书云盘。"
                 : filePath != null
                     ? $"📊 {state.DocumentTitle}.pptx\n📁 {filePath}\n📌 PPT 已生成，上传失败。"
                     : $"📊 {state.DocumentTitle}\n📌 PPT 脚本已生成但执行失败。";
+
+            // 最后一棒：LLM 基于用户诉求 + 生成脚本写自然语言总结。
+            // 设计原则见 FeishuWebhook：不管走哪条路径，最后一步必须是 LLM 写的人话总结。
+            // 带 30s 超时降级，避免 GLM-5.1 长 context 下 hang 导致最终无回复。
+            Console.WriteLine("[PptOrchestrator] === 自然语言总结 ===");
+            var summary = await BuildNaturalLanguageSummaryAsync(
+                userMessage, state.DocumentTitle ?? "PPT", script, fileUrl, receipt, ct);
 
             return new PptResult
             {
@@ -695,4 +703,64 @@ public sealed class PptOrchestrator
 
     private static string Truncate(string value, int maxLength)
         => value.Length <= maxLength ? value : value[..maxLength] + "...";
+
+    // ── 最后一棒：自然语言总结 ──────────────────────────
+    // 设计原则见 FeishuWebhook：不管 PPT / Report / 自由 LLM 哪条路径，
+    // 任务最后一棒都必须是 LLM 写的人话总结，不能是执行回执。
+    // 带 30s 超时降级，避免 GLM-5.1 长 context 下 hang 导致最终无回复。
+
+    private async Task<string> BuildNaturalLanguageSummaryAsync(
+        string userMessage, string title, string script,
+        string? fileUrl, string fallbackReceipt, CancellationToken ct)
+    {
+        const int summaryTimeoutSeconds = 30;
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(summaryTimeoutSeconds));
+
+        try
+        {
+            var scriptDigest = Truncate(script, 2000);
+            var urlLine = string.IsNullOrEmpty(fileUrl) ? "" : $"\n\n📎 PPT 链接：{fileUrl}";
+
+            var prompt = $"""
+你刚刚为用户生成了一份 PPT。请基于以下信息，给用户写一段 150-300 字的自然语言总结。
+
+用户原始诉求：
+{Truncate(userMessage, 500)}
+
+PPT 标题：{title}
+
+PPT 脚本内容（前 2000 字）：
+{scriptDigest}
+
+要求：
+- 第一人称"我"，告诉用户你做了什么、PPT 涵盖了哪些要点
+- 自然口语化，不要堆砌 emoji
+- 不要写"已生成""已上传"这种执行回执式的播报
+- 结尾用一行附上 PPT 链接
+""";
+
+            var messages = new List<ChatMessage>
+            {
+                new(ChatRole.System, "你是一名简洁专业的助手，正在向用户汇报刚完成的工作成果。"),
+                new(ChatRole.User, prompt)
+            };
+
+            var response = await _chatClient.GetResponseAsync(messages, options: null, timeoutCts.Token);
+            var text = response.Text?.Trim();
+            return string.IsNullOrWhiteSpace(text)
+                ? fallbackReceipt
+                : text + urlLine;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            Console.WriteLine($"[PptOrchestrator] 自然语言总结超时 (>{summaryTimeoutSeconds}s)，降级到执行回执");
+            return fallbackReceipt;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[PptOrchestrator] 自然语言总结失败，降级到执行回执: {ex.Message}");
+            return fallbackReceipt;
+        }
+    }
 }
