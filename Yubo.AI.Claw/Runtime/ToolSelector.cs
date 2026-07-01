@@ -243,6 +243,18 @@ public sealed class ToolSelector
                 if (LooksLikeUrl(context.CurrentMessage))
                     Add(4, "user message included a URL");
                 score += AddKeywordSignals(reasons, context, WebFetchKeywords, "web fetch");
+                // 行情/研报/分析上下文必然需要 web_fetch
+                // stock-data、quant-analyst、macro-sentinel 三个 skill 都依赖它，
+                // 但 frontmatter 没有声明 requires_tools，ToolSelector 单凭 WebFetchKeywords
+                // 关键词（url/link/fetch/网页/链接/抓取）漏掉"股价/A股/行情/分析"等措辞，
+                // 导致这些 skill 被注入到 prompt 后 LLM 仍调不出 web_fetch。
+                if (ContainsAny(context.CurrentMessage, ReportContextKeywords)
+                    || context.RecentMessages.Any(m => ContainsAny(m, ReportContextKeywords))
+                    || ContainsAny(context.SessionNote, ReportContextKeywords))
+                {
+                    score += 3;
+                    reasons.Add("report/analysis context implies web fetch");
+                }
                 break;
 
             case "web_search":

@@ -13,6 +13,7 @@ public sealed class ReportOrchestrator
 {
     private readonly IChatClient _chatClient;
     private readonly IReadOnlyList<ITool> _allTools;
+    private readonly IReadOnlyList<SkillDefinition> _allSkills;
     private readonly string? _baseSystemPrompt;
     private readonly CompactionPolicy? _compactionPolicy;
     private readonly int? _maxHistoryTurns;
@@ -20,12 +21,14 @@ public sealed class ReportOrchestrator
     public ReportOrchestrator(
         IChatClient chatClient,
         IReadOnlyList<ITool> allTools,
+        IReadOnlyList<SkillDefinition> allSkills,
         string? baseSystemPrompt = null,
         CompactionPolicy? compactionPolicy = null,
         int? maxHistoryTurns = null)
     {
         _chatClient = chatClient;
         _allTools = allTools;
+        _allSkills = allSkills;
         _baseSystemPrompt = baseSystemPrompt;
         _compactionPolicy = compactionPolicy;
         _maxHistoryTurns = maxHistoryTurns;
@@ -140,7 +143,15 @@ public sealed class ReportOrchestrator
             .Where(t => t.Name is "web_search" or "web_fetch" or "memory" or "memory_search")
             .ToList();
 
-        var phasePrompt = """
+        // 报告管线绕过 TurnContextAssembler，skill 系统不会自动注入。
+        // 这里用 SkillSelector 按用户消息匹配相关 skill，把正文拼进 phasePrompt：
+        //   - 股票/行情主题 → 注入 stock-data 的腾讯/新浪接口指令，LLM 才会调 web_fetch 拿实时数据
+        //   - 宏观/热点主题 → 注入 macro-sentinel 的 NewsNow 接口指令
+        //   - 通用主题（不命中任何 skill）→ skillBlock 为空，行为跟之前一致
+        // 关键：phaseTools 已包含 web_fetch，加上 skill 指令后 LLM 才知道"用 web_fetch 调哪个 URL"。
+        var skillBlock = BuildSkillBlockForMessage(session, userMessage);
+
+        var phasePrompt = $"""
             你处于报告生成流程的第1阶段：搜索与提炼。
 
             任务：
@@ -151,9 +162,9 @@ public sealed class ReportOrchestrator
                - 不同来源的交叉验证
                - 重要引用原文（简短）
                - 趋势分析和关联点
-            4. 调用 memory 保存笔记，key 为 "report-notes-{今天日期}"
+            4. 调用 memory 保存笔记，key 为 "report-notes-[今天日期]"
             5. 最后返回完整笔记内容作为纯文本
-
+            {skillBlock}
             约束：
             - 笔记要详实：保留足够细节供下一阶段撰写报告，不要过度压缩
             - 每个主题5-10条要点，保留关键数据和具体信息
@@ -571,21 +582,42 @@ public sealed class ReportOrchestrator
         return result.Take(3).ToList();
     }
 
-    /// <summary>从 LLM 输出中提取图片文件路径</summary>
+    /// <summary>从 LLM / image_gen 输出中提取本地图片文件路径</summary>
     private static string? ExtractImagePath(string llmOutput)
     {
-        // 匹配常见路径格式: C:\...\xxx.png 或 /tmp/xxx.png
-        var match = System.Text.RegularExpressions.Regex.Match(
-            llmOutput, @"[A-Za-z]:[\\\/][^\s"")\]]+\.(png|jpg|jpeg|webp)",
+        // image_gen 工具返回格式："Image URL: https://...\nSaved to: C:\...\img-xxx.png"
+        // 优先提取 "Saved to:" 行，避免被 URL 里的 s:// 误匹配
+        var savedToMatch = System.Text.RegularExpressions.Regex.Match(
+            llmOutput, @"Saved to:\s*([A-Za-z]:[\\\/][^\s"")\]]+\.(?:png|jpg|jpeg|webp))",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        if (match.Success)
-            return match.Value;
+        if (savedToMatch.Success)
+            return savedToMatch.Groups[1].Value;
+
+        // 兜底：匹配 Windows 本地路径，排除 http(s):// 开头的 URL
+        // 用负回顾断言排除 URL：路径前不能是 http:/ 或 https:/
+        var winMatch = System.Text.RegularExpressions.Regex.Match(
+            llmOutput, @"(?<![\/])([A-Za-z]):[\\\/][^\s"")\]]+\.(?:png|jpg|jpeg|webp)",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        // 过滤掉 URL 残片（如 https:// 里的 s:/）
+        if (winMatch.Success)
+        {
+            var path = winMatch.Value;
+            // 检查前一个字符不是 URL 的一部分
+            var idx = winMatch.Index;
+            if (idx >= 5)
+            {
+                var prefix = llmOutput.Substring(Math.Max(0, idx - 5), 5);
+                if (prefix.Contains("http") || prefix.Contains("ttps"))
+                    return null; // 是 URL 残片，不是本地路径
+            }
+            return path;
+        }
 
         // Unix 路径
-        match = System.Text.RegularExpressions.Regex.Match(
-            llmOutput, @"\/tmp\/[^\s"")\]]+\.(png|jpg|jpeg|webp)",
+        var unixMatch = System.Text.RegularExpressions.Regex.Match(
+            llmOutput, @"\/tmp\/[^\s"")\]]+\.(?:png|jpg|jpeg|webp)",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        return match.Success ? match.Value : null;
+        return unixMatch.Success ? unixMatch.Value : null;
     }
 
     // ── Phase 4: 最终总结（纯代码，不调 LLM） ──────────────────
@@ -678,6 +710,34 @@ public sealed class ReportOrchestrator
     }
 
     // ── 辅助方法 ──────────────────────────────────────────────
+
+    /// <summary>
+    /// 用 SkillSelector 按用户消息匹配 skill，返回需要拼到 phasePrompt 里的指令块。
+    /// PreferFullSkillSet=false 走打分制，只挑命中 triggers/tags 的 skill。
+    /// 这样通用主题报告（不命中任何 skill）保持原有行为，主题专用 skill 才会被注入。
+    /// </summary>
+    private string BuildSkillBlockForMessage(Session session, string userMessage)
+    {
+        if (_allSkills.Count == 0) return "";
+
+        var request = TurnContextRequest.FromSession(session, userMessage, preferFullSkillSet: false);
+        var selector = new SkillSelector();
+        var matched = selector.SelectSkills(request, _allSkills);
+
+        if (matched.Count == 0) return "";
+
+        var sb = new StringBuilder();
+        sb.AppendLine();
+        sb.AppendLine("主题专用工具指引（来自匹配的 skill，与上面的通用 web_search 配合使用）：");
+        foreach (var skill in matched)
+        {
+            sb.AppendLine($"---");
+            sb.AppendLine($"# 技能：{skill.Name}");
+            sb.AppendLine(skill.Instructions);
+        }
+        sb.AppendLine("---");
+        return sb.ToString();
+    }
 
     private static string BuildSourcesBlock(IReadOnlyList<SourceLink> links)
     {

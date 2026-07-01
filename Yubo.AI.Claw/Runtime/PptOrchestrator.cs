@@ -13,6 +13,7 @@ public sealed class PptOrchestrator
 {
     private readonly IChatClient _chatClient;
     private readonly IReadOnlyList<ITool> _allTools;
+    private readonly IReadOnlyList<SkillDefinition> _allSkills;
     private readonly string? _baseSystemPrompt;
     private readonly CompactionPolicy? _compactionPolicy;
     private readonly int? _maxHistoryTurns;
@@ -26,6 +27,7 @@ public sealed class PptOrchestrator
     public PptOrchestrator(
         IChatClient chatClient,
         IReadOnlyList<ITool> allTools,
+        IReadOnlyList<SkillDefinition> allSkills,
         string? baseSystemPrompt = null,
         CompactionPolicy? compactionPolicy = null,
         int? maxHistoryTurns = null,
@@ -33,6 +35,7 @@ public sealed class PptOrchestrator
     {
         _chatClient = chatClient;
         _allTools = allTools;
+        _allSkills = allSkills;
         _baseSystemPrompt = baseSystemPrompt;
         _compactionPolicy = compactionPolicy;
         _maxHistoryTurns = maxHistoryTurns;
@@ -247,6 +250,22 @@ public sealed class PptOrchestrator
             sectionsText.AppendLine(batch[i].Content);
         }
 
+        // 当用户请求命中主题专用 skill（如股票/行情）时，注入 skill 正文并暴露 web_fetch，
+        // 让 LLM 整理大纲时按 skill 指引调用实时数据接口（如腾讯 qt.gtimg.cn）补充文档内容。
+        // 不命中任何 skill 时保持原行为：空 tools、单次输出，避免拖慢通用 PPT 生成。
+        // 注：本方法在 map-reduce 长文档分支里会被多次调用，每次都注入；命中时 maxIterations
+        // 提高到 5，给 LLM 留调工具 + 整理的回合。
+        var skillBlock = BuildSkillBlockForMessage(session);
+        var hasSkill = !string.IsNullOrEmpty(skillBlock);
+        var phaseTools = hasSkill
+            ? _allTools.Where(t => t.Name == "web_fetch").ToList()
+            : Array.Empty<ITool>().ToList();
+        var maxIter = hasSkill ? 5 : 1;
+
+        var toolConstraint = hasSkill
+            ? "如文档缺少用户关心的实时数据（如最新股价），可按上面的主题指引调用 web_fetch 补充；整理完毕后输出最终 Markdown"
+            : "直接输出 Markdown 文本，不要调用任何工具";
+
         var prompt = $"""
             你正在将文档内容整理为 PPT 大纲。
 
@@ -260,13 +279,13 @@ public sealed class PptOrchestrator
             - 保留原文中的代码命令、参数配置、版本号等具体信息
             - 删除明显冗余的重复段落，但保留有价值的细节
             - 用 Markdown 格式输出，每个章节用 ## 标题
-
+            {skillBlock}
             重要：不要丢失关键内容！目标是让另一个 AI 仅凭这份大纲就能生成内容充实的 PPT。
 
-            约束：直接输出 Markdown 文本，不要调用任何工具。
+            约束：{toolConstraint}。
             """;
 
-        var runtime = CreatePhaseRuntime([], [], maxIterations: 1);
+        var runtime = CreatePhaseRuntime(phaseTools, [], maxIterations: maxIter);
         runtime.SetRolloutWriter(rolloutWriter);
         try
         {
@@ -282,6 +301,38 @@ public sealed class PptOrchestrator
     }
 
     // ── Phase 3: 生成 PPT 脚本（LLM 单次调用） ──────────────
+
+    /// <summary>
+    /// 用 SkillSelector 按用户消息匹配 skill，返回要拼到 phasePrompt 的指令块。
+    /// PreferFullSkillSet=false 走打分制，只挑命中 triggers/tags 的 skill。
+    /// 这样通用主题 PPT（不命中任何 skill）保持原行为，主题专用 skill 才会被注入。
+    /// </summary>
+    private string BuildSkillBlockForMessage(Session session)
+    {
+        if (_allSkills.Count == 0) return "";
+
+        // session 里的最近一条用户消息即触发本次 PPT 任务的用户诉求
+        var recentUserMessages = session.GetUserMessages().TakeLast(3).Select(t => t.Content).ToList();
+        var currentUserMessage = recentUserMessages.LastOrDefault() ?? "";
+        var request = TurnContextRequest.FromSession(session, currentUserMessage, preferFullSkillSet: false);
+        var selector = new SkillSelector();
+        var matched = selector.SelectSkills(request, _allSkills);
+
+        if (matched.Count == 0) return "";
+
+        var sb = new StringBuilder();
+        sb.AppendLine();
+        sb.AppendLine("主题专用工具指引（来自匹配的 skill，可选按需调用）：");
+        foreach (var skill in matched)
+        {
+            sb.AppendLine($"---");
+            sb.AppendLine($"# 技能：{skill.Name}");
+            sb.AppendLine(skill.Instructions);
+        }
+        sb.AppendLine("---");
+        return sb.ToString();
+    }
+
 
     private async Task<string> GeneratePptScriptAsync(
         Session session, string outline, string docTitle,

@@ -271,6 +271,7 @@ var runtimeFactory = new TurnContextRuntimeFactory(
 var reportOrchestrator = new ReportOrchestrator(
     chatClient,
     tools,
+    skills,
     systemPrompt,
     compactionPolicy,
     maxHistoryTurns: 30);
@@ -281,6 +282,7 @@ builder.Services.AddSingleton<IActiveTaskTracker>(_ => activeTaskTracker);
 var pptOrchestrator = new PptOrchestrator(
     chatClient,
     tools,
+    skills,
     systemPrompt,
     compactionPolicy,
     maxHistoryTurns: 30,
