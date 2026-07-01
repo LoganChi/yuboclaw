@@ -255,7 +255,9 @@ public sealed class PptOrchestrator
         // 不命中任何 skill 时保持原行为：空 tools、单次输出，避免拖慢通用 PPT 生成。
         // 注：本方法在 map-reduce 长文档分支里会被多次调用，每次都注入；命中时 maxIterations
         // 提高到 5，给 LLM 留调工具 + 整理的回合。
-        var skillBlock = BuildSkillBlockForMessage(session);
+        var skillBlock = SkillBlockBuilder.BuildSkillBlockFromRecent(
+            session, _allSkills,
+            "主题专用工具指引（来自匹配的 skill，可选按需调用）：");
         var hasSkill = !string.IsNullOrEmpty(skillBlock);
         var phaseTools = hasSkill
             ? _allTools.Where(t => t.Name == "web_fetch").ToList()
@@ -301,38 +303,6 @@ public sealed class PptOrchestrator
     }
 
     // ── Phase 3: 生成 PPT 脚本（LLM 单次调用） ──────────────
-
-    /// <summary>
-    /// 用 SkillSelector 按用户消息匹配 skill，返回要拼到 phasePrompt 的指令块。
-    /// PreferFullSkillSet=false 走打分制，只挑命中 triggers/tags 的 skill。
-    /// 这样通用主题 PPT（不命中任何 skill）保持原行为，主题专用 skill 才会被注入。
-    /// </summary>
-    private string BuildSkillBlockForMessage(Session session)
-    {
-        if (_allSkills.Count == 0) return "";
-
-        // session 里的最近一条用户消息即触发本次 PPT 任务的用户诉求
-        var recentUserMessages = session.GetUserMessages().TakeLast(3).Select(t => t.Content).ToList();
-        var currentUserMessage = recentUserMessages.LastOrDefault() ?? "";
-        var request = TurnContextRequest.FromSession(session, currentUserMessage, preferFullSkillSet: false);
-        var selector = new SkillSelector();
-        var matched = selector.SelectSkills(request, _allSkills);
-
-        if (matched.Count == 0) return "";
-
-        var sb = new StringBuilder();
-        sb.AppendLine();
-        sb.AppendLine("主题专用工具指引（来自匹配的 skill，可选按需调用）：");
-        foreach (var skill in matched)
-        {
-            sb.AppendLine($"---");
-            sb.AppendLine($"# 技能：{skill.Name}");
-            sb.AppendLine(skill.Instructions);
-        }
-        sb.AppendLine("---");
-        return sb.ToString();
-    }
-
 
     private async Task<string> GeneratePptScriptAsync(
         Session session, string outline, string docTitle,

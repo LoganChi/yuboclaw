@@ -149,7 +149,9 @@ public sealed class ReportOrchestrator
         //   - 宏观/热点主题 → 注入 macro-sentinel 的 NewsNow 接口指令
         //   - 通用主题（不命中任何 skill）→ skillBlock 为空，行为跟之前一致
         // 关键：phaseTools 已包含 web_fetch，加上 skill 指令后 LLM 才知道"用 web_fetch 调哪个 URL"。
-        var skillBlock = BuildSkillBlockForMessage(session, userMessage);
+        var skillBlock = SkillBlockBuilder.BuildSkillBlock(
+            session, userMessage, _allSkills,
+            "主题专用工具指引（来自匹配的 skill，与上面的通用 web_search 配合使用）：");
 
         var phasePrompt = $"""
             你处于报告生成流程的第1阶段：搜索与提炼。
@@ -710,34 +712,6 @@ public sealed class ReportOrchestrator
     }
 
     // ── 辅助方法 ──────────────────────────────────────────────
-
-    /// <summary>
-    /// 用 SkillSelector 按用户消息匹配 skill，返回需要拼到 phasePrompt 里的指令块。
-    /// PreferFullSkillSet=false 走打分制，只挑命中 triggers/tags 的 skill。
-    /// 这样通用主题报告（不命中任何 skill）保持原有行为，主题专用 skill 才会被注入。
-    /// </summary>
-    private string BuildSkillBlockForMessage(Session session, string userMessage)
-    {
-        if (_allSkills.Count == 0) return "";
-
-        var request = TurnContextRequest.FromSession(session, userMessage, preferFullSkillSet: false);
-        var selector = new SkillSelector();
-        var matched = selector.SelectSkills(request, _allSkills);
-
-        if (matched.Count == 0) return "";
-
-        var sb = new StringBuilder();
-        sb.AppendLine();
-        sb.AppendLine("主题专用工具指引（来自匹配的 skill，与上面的通用 web_search 配合使用）：");
-        foreach (var skill in matched)
-        {
-            sb.AppendLine($"---");
-            sb.AppendLine($"# 技能：{skill.Name}");
-            sb.AppendLine(skill.Instructions);
-        }
-        sb.AppendLine("---");
-        return sb.ToString();
-    }
 
     private static string BuildSourcesBlock(IReadOnlyList<SourceLink> links)
     {
