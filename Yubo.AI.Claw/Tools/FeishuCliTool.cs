@@ -289,6 +289,12 @@ public sealed class FeishuCliTool : ITool
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true,
+            // 默认是系统 ANSI（中文 Windows = GBK/CP936），lark-cli 输出 UTF-8 字节会被按 GBK
+            // 解码 → 后端拿到的回执乱码。强制 UTF-8 对齐。
+            // 注意：此处不重定向 stdin，不能设 StandardInputEncoding（会抛
+            // InvalidOperationException: only supported when standard input is redirected）。
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
         };
 
         psi.Environment["LARK_CLI_NO_PROXY"] = "1";
@@ -412,6 +418,10 @@ public sealed class FeishuCliTool : ITool
             RedirectStandardInput = true,
             UseShellExecute = false,
             CreateNoWindow = true,
+            // 同 RunCliInternalAsync：默认 GBK 会让 stdin 写入与 stdout 读取双向乱码。
+            StandardInputEncoding = Encoding.UTF8,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
         };
 
         psi.Environment["LARK_CLI_NO_PROXY"] = "1";

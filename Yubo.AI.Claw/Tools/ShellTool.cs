@@ -44,7 +44,12 @@ public sealed class ShellTool : ITool, IToolActionDescriptorProvider
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
-            CreateNoWindow = true
+            CreateNoWindow = true,
+            // 子进程内部输出编码（PowerShell 端的 [Console]::OutputEncoding = UTF8）只是问题的一半；
+            // C# 端读 stdout/stderr 默认按系统 ANSI（中文 Windows = GBK）解码，仍会乱码。
+            // 必须两端都对齐 UTF-8，才能保证中文输出（git log 中文提交、dir 中文文件名等）正确。
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
         };
 
         if (isWindows)
