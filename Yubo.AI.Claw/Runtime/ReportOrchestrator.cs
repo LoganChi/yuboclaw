@@ -48,6 +48,18 @@ public sealed class ReportOrchestrator
 
         try
         {
+            // ── Phase 0: 财经行情预取（确定性，LLM 不参与）─────
+            // 把"接口调用+字段解析"这件确定性活从 LLM 手里拿走：代码直接调
+            // finance-report skill 的 fetch_quote.py，拿结构化行情 JSON 注入 Phase 1。
+            // 模式参照 PptOrchestrator 的 shell 调用；LLM 不碰 shell，安全。
+            // 仅当财经主题 + shell 可用 + skill 已安装时执行；任何失败静默降级到原 web_fetch 流程。
+            if (IsFinanceTopic(userMessage))
+            {
+                state.PrefetchedMarketData = await PrefetchMarketDataAsync(ct);
+                if (!string.IsNullOrEmpty(state.PrefetchedMarketData))
+                    Console.WriteLine($"[ReportOrchestrator] === Phase 0: 行情预取成功 ({state.PrefetchedMarketData.Length} chars) ===");
+            }
+
             // ── Phase 1: 搜索 + 提炼 ──────────────────────────
             Console.WriteLine("[ReportOrchestrator] === Phase 1/4: Search + Distill ===");
             var searchResult = await RunSearchDistillPhase(session, userMessage, state, phaseHooks, rolloutWriter, ct);
@@ -153,6 +165,16 @@ public sealed class ReportOrchestrator
             session, userMessage, _allSkills,
             "主题专用工具指引（来自匹配的 skill，与上面的通用 web_search 配合使用）：");
 
+        // Phase 0 预取的行情数据（仅财经主题有值）：注入 phasePrompt，让 LLM 直接用、不再调腾讯接口。
+        var marketDataBlock = string.IsNullOrEmpty(state.PrefetchedMarketData)
+            ? ""
+            : $"""
+
+            ## 已预取的实时行情（fetch_quote.py 脚本获取，直接用于笔记，不要再调腾讯行情接口）
+            {state.PrefetchedMarketData}
+            请在笔记「市场总览」「数据看板」维度直接引用以上数据并标注时点，行情部分无需再 web_fetch。
+            """;
+
         var phasePrompt = $"""
             你处于报告生成流程的第1阶段：搜索与提炼。
 
@@ -166,7 +188,7 @@ public sealed class ReportOrchestrator
                - 趋势分析和关联点
             4. 调用 memory 保存笔记，key 为 "report-notes-[今天日期]"
             5. 最后返回完整笔记内容作为纯文本
-            {skillBlock}
+            {skillBlock}{marketDataBlock}
             约束：
             - 笔记要详实：保留足够细节供下一阶段撰写报告，不要过度压缩
             - 每个主题5-10条要点，保留关键数据和具体信息
@@ -709,6 +731,81 @@ public sealed class ReportOrchestrator
             Console.WriteLine($"[ReportOrchestrator] 自然语言总结失败，降级到执行回执: {ex.Message}");
             return fallbackReceipt;
         }
+    }
+
+    // ── Phase 0: 财经行情预取 ──────────────────────────────────
+
+    private static readonly string[] FinanceKeywords =
+    [
+        "财经", "行情", "股票", "a股", "大盘", "指数", "盘前", "盘后",
+        "收盘", "涨幅", "跌幅", "涨停", "跌停", "市场综述", "牛市", "熊市", "港股", "美股"
+    ];
+
+    private static bool IsFinanceTopic(string message)
+    {
+        var lower = message.ToLowerInvariant();
+        return FinanceKeywords.Any(k => lower.Contains(k));
+    }
+
+    /// <summary>
+    /// 代码直接调 finance-report skill 的 fetch_quote.py 抓实时行情，返回结构化 JSON。
+    /// 模式参照 PptOrchestrator 的 shell 调用：LLM 不参与命令构造，安全。
+    /// shell 未注册 / skill 未安装 / 脚本缺失 / 执行失败 → 返回 null，静默降级到 web_fetch 流程。
+    /// </summary>
+    private async Task<string?> PrefetchMarketDataAsync(CancellationToken ct)
+    {
+        var shellTool = _allTools.FirstOrDefault(t => t.Name == "shell");
+        if (shellTool is null)
+        {
+            Console.WriteLine("[ReportOrchestrator] 行情预取跳过: shell 工具未注册");
+            return null;
+        }
+
+        var financeSkill = _allSkills.FirstOrDefault(s => s.Name == "finance-report");
+        if (financeSkill is null)
+        {
+            Console.WriteLine("[ReportOrchestrator] 行情预取跳过: finance-report skill 未安装");
+            return null;
+        }
+
+        var scriptPath = Path.Combine(financeSkill.Location, "scripts", "fetch_quote.py");
+        if (!File.Exists(scriptPath))
+        {
+            Console.WriteLine($"[ReportOrchestrator] 行情预取跳过: 脚本不存在 {scriptPath}");
+            return null;
+        }
+
+        try
+        {
+            var execArgs = JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["command"] = $"python \"{scriptPath}\"",
+                ["timeout_seconds"] = 30
+            });
+            var result = await shellTool.ExecuteAsync(execArgs, ct);
+            var json = ExtractScriptOutput(result);
+            if (json is null)
+                Console.WriteLine($"[ReportOrchestrator] 行情预取失败(无有效JSON): {Truncate(result, 200)}");
+            return json;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[ReportOrchestrator] 行情预取异常: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>从 ShellTool 输出（首行 "[exit: 0]"，其后跟 stdout）中提取脚本的 JSON 输出。</summary>
+    private static string? ExtractScriptOutput(string shellResult)
+    {
+        var nlIdx = shellResult.IndexOf('\n');
+        if (nlIdx < 0) return null;
+        if (!shellResult[..nlIdx].Contains("exit: 0")) return null;
+
+        var output = shellResult[(nlIdx + 1)..].Trim();
+        var stderrIdx = output.IndexOf("[stderr]:", StringComparison.Ordinal);
+        if (stderrIdx >= 0) output = output[..stderrIdx].Trim();
+        return output.StartsWith('[') ? output : null;
     }
 
     // ── 辅助方法 ──────────────────────────────────────────────

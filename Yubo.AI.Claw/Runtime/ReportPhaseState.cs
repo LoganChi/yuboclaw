@@ -5,6 +5,8 @@ public sealed class ReportPhaseState
 {
     // Phase 1 输出
     public string? SearchNotes { get; set; }
+    /// <summary>Phase 0 财经行情预取：代码调 finance-report skill 的 fetch_quote.py 拿到的结构化行情 JSON，注入 Phase 1 prompt。</summary>
+    public string? PrefetchedMarketData { get; set; }
     public List<SourceLink> SourceLinks { get; } = [];
 
     // Phase 2 输出
