@@ -68,6 +68,8 @@ Yubo.AI.Claw.Web/memory/
 Yubo.AI.Claw.Web/skills/
 Yubo.AI.Claw.Web/rollout/
 Yubo.AI.Claw.Web/sessions/
+# skill 本地安装状态（InstalledAt 时间戳 + Enabled 开关）：每台机器不同，入库只会制造无意义 diff 和冲突
+Yubo.AI.Claw/Skills/**/meta.json
 
 # =========================================================
 # 开发草稿（临时脚本/笔记，按需调整）
